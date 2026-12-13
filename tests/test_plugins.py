@@ -229,3 +229,31 @@ def test_disk_free_unreadable_dir(admin, tmp_path):
         assert admin.get("/api/p/models/list").status_code == 200
     finally:
         locked.chmod(0o755)
+
+
+def test_detect_suggest_and_add(admin, monkeypatch):
+    from lokaleai.plugins import detect, services
+
+    monkeypatch.setattr(services, "listening_ports", lambda: {11434, 7860, 8095, 22, 9999})
+
+    async def units():
+        return ["ollama.service", "aiverslag-web.service", "cron.service", "jarvis.service"]
+
+    monkeypatch.setattr(services, "running_units", units)
+    admin.ctx.db.execute(
+        "INSERT INTO requests(ts,client,source,endpoint) VALUES(?,?,?,?)", (time.time(), "Media", "proxy", "/api/chat")
+    )
+    found = admin.get("/api/p/services/detect").json()["found"]
+    names = [f["name"] for f in found]
+    assert "Ollama" in names and "AI worker (Gradio / Real-ESRGAN)" in names and "AI-verslag" in names
+    assert "jarvis" in names and "Port 9999" in names and "Media" in names
+    assert not any("cron" in n for n in names) and "Port 8095" not in names and "Port 22" not in names
+    ol = next(f for f in found if f["name"] == "Ollama")
+    assert ol["url"].endswith(":11434/api/version") and ol["unit"] == "ollama.service"
+    add = [{"name": "Ollama", "url": ol["url"], "unit": "ollama.service"}]
+    assert admin.post("/api/p/services/add", json={"services": add}).status_code == 200
+    assert admin.post("/api/p/services/add", json={"services": add}).status_code == 400
+    assert admin.post("/api/p/services/add", json={"services": [{"name": "x", "unit": "a;rm"}]}).status_code == 422
+    names2 = [f["name"] for f in admin.get("/api/p/services/detect").json()["found"]]
+    assert "Ollama" not in names2
+    assert detect.listening_ports("/nonexistent") == set()
