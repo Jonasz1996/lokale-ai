@@ -9,30 +9,44 @@ async function draw(root, c) {
   const pl = (await c.rawApi('/api/plugins')).plugins;
   let html = `<h2>${c.esc(c.t('builtin'))}</h2><div class="grid">${pl.map((p) => `<div class="card"><div class="row"><strong>${c.esc(L(p.name))}</strong> <span class="chip">${c.esc(p.version)}</span><span class="spacer"></span>${c.isAdmin && p.id !== 'catalog' ? `<label class="row"><input type="checkbox" data-pl="${c.esc(p.id)}" ${p.enabled ? 'checked' : ''}> ${c.esc(c.t('on'))}</label>` : ''}</div><p class="muted">${c.esc(L(p.description))}</p></div>`).join('')}</div>`;
   if (c.isAdmin) html += `<p class="muted"><a href="#/admin">${c.esc(c.t('settings_in_admin'))}</a></p>`;
-  html += `<h2>${c.esc(c.t('available'))}</h2>`;
   html += d.helper ? '' : `<div class="card"><span class="dot warn"></span>${c.esc(c.t('helper_missing'))}</div>`;
-  html += '<div class="grid">';
-  d.items.forEach((m, i) => {
+  const onMachine = (m) => m.installed || (m.present && m.present.running);
+  const card = (m, i) => {
     const job = m.job;
     const busy = job && job.status === 'running';
-    html += `<div class="card"><h2>${c.esc(L(m.name))}</h2><p class="muted">${c.esc(L(m.description))}</p>
-      <p><span class="chip">${c.esc(m.gpu ? c.t('gpu') : c.t('cpu'))}</span><span class="chip">${c.esc(c.t('size'))} ~${c.esc(m.size_gb)} GB</span><span class="chip mono">${c.esc(m.image)}</span></p>`;
+    const chips = [m.gpu ? c.t('gpu') : c.t('cpu'), c.t('kind_' + m.kind)];
+    if (m.size_gb) chips.push(`${c.t('size')} ~${m.size_gb} GB`);
+    let h = `<div class="card"><h2>${c.esc(L(m.name))}</h2><p class="muted">${c.esc(L(m.description))}</p>
+      <p>${chips.map((x) => `<span class="chip">${c.esc(x)}</span>`).join(' ')} <span class="chip mono">${c.esc(m.image)}</span></p>`;
+    if (busy) return h + `<p>${c.esc(c.t('busy'))}</p></div>`;
+    if (job && job.status === 'error') h += `<p class="err">${c.esc(job.error || 'error')}</p>`;
+    if (m.kind === 'adopt' || (m.kind === 'native' && !m.installed)) {
+      if (m.present && m.present.running) {
+        h += `<p><span class="dot ok"></span>${c.esc(c.t('present'))}${m.present.ports.length ? ` · ${c.esc(c.t('port'))} ${m.present.ports.join(', ')}` : ''}</p>`;
+        h += m.protected ? `<p class="muted">${c.esc(c.t('protected_note'))}</p>` : `<p><a href="#/p/services">${c.esc(c.t('managed_in_services'))}</a></p>`;
+        if (m.kind === 'native' && c.isAdmin) h += `<details><summary>${c.esc(c.t('update'))}</summary><form data-up="${i}">${(m.env || []).map((v) => field(v, v.default, false)).join('')}<p><button class="primary" ${d.helper ? '' : 'disabled'}>${c.esc(c.t('update'))}</button></p></form></details>`;
+        return h + '</div>';
+      }
+      if (m.kind === 'adopt') return h + `<p class="muted"><span class="dot bad"></span>${c.esc(c.t('absent'))} · ${c.esc(c.t('not_installable_yet'))}</p></div>`;
+    }
     if (m.installed) {
-      html += `<p><span class="dot ok"></span>${c.esc(c.t('installed'))} ${c.esc(c.fmt.time(m.installed.at))}${m.installed.env?.[m.port_var] ? ` · ${c.esc(c.t('port'))} ${c.esc(m.installed.env[m.port_var])}` : ''}</p>`;
+      h += `<p><span class="dot ok"></span>${c.esc(c.t('installed'))} ${c.esc(c.fmt.time(m.installed.at))}${m.installed.env?.[m.port_var] ? ` · ${c.esc(c.t('port'))} ${c.esc(m.installed.env[m.port_var])}` : ''}</p>`;
       if (c.isAdmin) {
         const cur = m.installed.env || {};
-        html += `<details><summary>${c.esc(c.t('settings'))}</summary><form data-cfg="${i}">${(m.env || []).map((v) => field(v, cur[v.key], true)).join('')}<p><button class="primary">${c.esc(c.t('save_restart'))}</button></p></form></details>`;
-        html += `<label class="row"><input type="checkbox" data-purge="${i}"> ${c.esc(c.t('purge'))}</label><button class="danger" data-rm="${i}">${c.esc(c.t('remove'))}</button>`;
+        if (m.kind === 'compose') h += `<details><summary>${c.esc(c.t('settings'))}</summary><form data-cfg="${i}">${(m.env || []).map((v) => field(v, cur[v.key], true)).join('')}<p><button class="primary">${c.esc(c.t('save_restart'))}</button></p></form></details>`;
+        if (m.kind === 'compose') h += `<label class="row"><input type="checkbox" data-purge="${i}"> ${c.esc(c.t('purge'))}</label>`;
+        h += `<button class="danger" data-rm="${i}">${c.esc(c.t('remove'))}</button>`;
       }
-    } else if (busy) {
-      html += `<p>${c.esc(c.t('busy'))}</p>`;
-    } else if (c.isAdmin) {
-      if (job && job.status === 'error') html += `<p class="err">${c.esc(job.error || 'error')}</p>`;
-      html += `<form data-f="${i}">${(m.env || []).map((v) => field(v, v.default, false)).join('')}<p><button class="primary" ${d.helper ? '' : 'disabled'}>${c.esc(c.t('install'))}</button></p></form>`;
+      return h + '</div>';
     }
-    html += '</div>';
-  });
-  root.innerHTML = html + '</div>';
+    if (c.isAdmin) h += `<form data-f="${i}">${(m.env || []).map((v) => field(v, v.default, false)).join('')}<p><button class="primary" ${d.helper ? '' : 'disabled'}>${c.esc(c.t('install'))}</button></p></form>`;
+    return h + '</div>';
+  };
+  const here = d.items.map((m, i) => [m, i]).filter(([m]) => onMachine(m));
+  const rest = d.items.map((m, i) => [m, i]).filter(([m]) => !onMachine(m));
+  if (here.length) html += `<h2>${c.esc(c.t('on_machine'))}</h2><div class="grid">${here.map(([m, i]) => card(m, i)).join('')}</div>`;
+  html += `<h2>${c.esc(c.t('available'))}</h2><div class="grid">${rest.map(([m, i]) => card(m, i)).join('')}</div>`;
+  root.innerHTML = html;
   root.querySelectorAll('[data-pl]').forEach((cb) => (cb.onchange = async () => {
     try { await c.rawApi(`/api/plugins/${cb.dataset.pl}/enabled`, { body: { enabled: cb.checked } }); location.reload(); } catch (err) { c.toast(c.errText(err)); }
   }));
@@ -51,6 +65,13 @@ async function draw(root, c) {
     const btn = f.querySelector('button'); btn.disabled = true; btn.textContent = c.t('busy');
     try { await c.api('/configure', { body: { id: m.id, env } }); c.toast(`${L(m.name)} ✓`); } catch (err) { c.toast(c.errText(err)); }
     draw(root, c);
+  }));
+  root.querySelectorAll('form[data-up]').forEach((f) => (f.onsubmit = async (e) => {
+    e.preventDefault();
+    const m = d.items[+f.dataset.up];
+    const env = {}; (m.env || []).forEach((v) => (env[v.key] = f.elements[v.key].value.trim()));
+    if (!(await c.confirmTyped(c.t('update'), m.id))) return;
+    try { await c.api('/update', { body: { id: m.id, env } }); draw(root, c); } catch (err) { c.toast(c.errText(err)); }
   }));
   root.querySelectorAll('[data-rm]').forEach((b) => (b.onclick = async () => {
     const m = d.items[+b.dataset.rm];

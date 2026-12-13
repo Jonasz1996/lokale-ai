@@ -1,0 +1,4 @@
+{"id": "llm-api", "kind": "adopt", "name": {"en": "LLM API", "nl": "LLM-API"},
+ "description": {"en": "Own FastAPI service in front of Ollama (stream, vision, ask, search, Whisper subtitles). Managed here when present; an installable version follows once its code is in a repository.", "nl": "Eigen FastAPI-dienst voor Ollama (stream, vision, ask, search, Whisper-ondertitels). Wordt hier beheerd als hij aanwezig is; een installeerbare versie volgt zodra de code in een repository staat."},
+ "image": "/opt/llm-api", "size_gb": null, "gpu": false, "port_var": null, "health": "http://127.0.0.1:8000/docs",
+ "detect": {"units": ["llm-api.service"], "ports": [8000]}, "env": []}

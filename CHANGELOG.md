@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- Every service is a plugin in the Plugins page: "On this machine" (installed or already running) and "Available to install".
+- New catalog kinds: **native** (installed with a shipped script, e.g. Ollama with the official installer; models are never deleted) and **existing app** (detected by unit/port and managed from Services, e.g. an own LLM API, the ModLab worker; protected apps such as AI report and the pentest orchestrator are shown only).
+- Services: a "plugin" link per row, start/stop/restart for existing compose stacks declared in the catalog, "Used by" shown as a list with "this machine" translated.
+
 ## 0.2.3
 
 - Standalone install in one line: `deploy/get.sh` downloads a release, checks the checksum and installs.
