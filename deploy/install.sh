@@ -3,6 +3,9 @@
 #   sudo ./deploy/install.sh            # new install or update to this bundle
 #   sudo ./deploy/install.sh --terug    # roll back to the previous version (alias: --rollback)
 #   sudo ./deploy/install.sh --port 8095 --managed-by clusterforge
+#   sudo ./deploy/install.sh --set LAI_OIDC_ISSUER=https://... --set LAI_PUBLIC_URL=https://...
+#   sudo ./deploy/install.sh --no-firewall          # leave ufw alone (e.g. when ClusterForge manages it)
+#   sudo ./deploy/install.sh --verwijder [--purge]  # remove (alias --uninstall); --purge also deletes data
 # Works offline: all Python wheels ship in wheels/. Does not touch Ollama or other services.
 set -euo pipefail
 
@@ -14,13 +17,20 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PORT=""
 MANAGED=""
 ACTION=install
+FIREWALL=1
+PURGE=0
+SETS=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --terug|--rollback) ACTION=rollback ;;
     --port) PORT="$2"; shift ;;
     --managed-by) MANAGED="$2"; shift ;;
-    -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
+    --set) SETS+=("$2"); shift ;;
+    --no-firewall) FIREWALL=0 ;;
+    --verwijder|--uninstall) ACTION=uninstall ;;
+    --purge) PURGE=1 ;;
+    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -69,6 +79,30 @@ EOF
     fi
   fi
 }
+
+if [[ $ACTION == uninstall ]]; then
+  say "Removing Lokale AI (services installed from the catalog keep running; remove them in the app first)."
+  systemctl disable --now lokale-ai.service lokale-ai-helper.service lokale-ai-update.path 2>/dev/null || true
+  rm -f /etc/systemd/system/lokale-ai.service /etc/systemd/system/lokale-ai-helper.service \
+    /etc/systemd/system/lokale-ai-update.{path,service}
+  rm -rf /etc/systemd/system/lokale-ai.service.d
+  systemctl daemon-reload
+  rm -rf "$PREFIX"
+  if command -v ufw >/dev/null; then
+    while ufw status numbered 2>/dev/null | grep -q "# lokale-ai"; do
+      n="$(ufw status numbered | grep "# lokale-ai" | head -1 | sed -E 's/^\[ *([0-9]+)\].*/\1/')"
+      ufw --force delete "$n" >/dev/null || break
+    done
+  fi
+  if [[ $PURGE == 1 ]]; then
+    rm -rf "$DATA" "$ENVF"
+    userdel "$SVC_USER" 2>/dev/null || true
+    say "Removed, including data and settings."
+  else
+    say "Removed. Data kept in $DATA and settings in $ENVF (use --purge to delete them)."
+  fi
+  exit 0
+fi
 
 if [[ $ACTION == rollback ]]; then
   [[ -L $PREFIX/previous ]] || die "No previous version to roll back to."
@@ -138,6 +172,22 @@ if [[ ! -f $ENVF ]]; then
 fi
 [[ -n $PORT ]] && sed -i "s|^LAI_PORT=.*|LAI_PORT=$PORT|" "$ENVF"
 [[ -n $MANAGED ]] && sed -i "s|^LAI_MANAGED_BY=.*|LAI_MANAGED_BY=$MANAGED|" "$ENVF"
+for kv in "${SETS[@]}"; do
+  key="${kv%%=*}"; val="${kv#*=}"
+  [[ $key =~ ^LAI_[A-Z0-9_]+$ ]] || die "--set only accepts LAI_* variables: $key"
+  [[ $val != *$'\n'* ]] || die "--set value for $key contains a newline"
+  if grep -qE "^${key}=" "$ENVF"; then
+    "$PY" - "$ENVF" "$key" "$val" <<'PYEOF'
+import sys
+path, key, val = sys.argv[1:]
+lines = open(path).read().splitlines()
+lines = [f"{key}={val}" if ln.startswith(key + "=") else ln for ln in lines]
+open(path, "w").write("\n".join(lines) + "\n")
+PYEOF
+  else
+    printf '%s=%s\n' "$key" "$val" >> "$ENVF"
+  fi
+done
 
 ADMIN_PW=""
 if [[ $FIRST == 1 ]]; then
@@ -146,7 +196,7 @@ if [[ $FIRST == 1 ]]; then
 fi
 
 # Host firewall: if ufw is active, allow the web port from private networks only (once).
-if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+if [[ $FIREWALL == 1 ]] && command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
   LPORT="$(grep -E '^LAI_PORT=' "$ENVF" | cut -d= -f2)"
   if ! ufw status | grep -qE "^${LPORT:-8095}/tcp .*ALLOW"; then
     for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do

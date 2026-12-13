@@ -47,7 +47,26 @@ jobs:
           python3 -m venv /tmp/v && /tmp/v/bin/pip install --no-index --find-links wheels lokale-ai
           LAI_DATA_DIR=/tmp/d /tmp/v/bin/lokale-ai & sleep 3
           curl -fsS http://127.0.0.1:8095/healthz
-          bash -n deploy/install.sh && bash -n deploy/update.sh
+          bash -n deploy/install.sh && bash -n deploy/update.sh && bash -n deploy/get.sh
+      - name: Full install with systemd (install, update, rollback, remove)
+        run: |
+          set -ex
+          pkill -f /tmp/v/bin/lokale-ai || true
+          sudo apt-get install -y -q python3-venv >/dev/null
+          cd dist/lokale-ai-*/
+          sudo ./deploy/install.sh --no-firewall --set LAI_RETENTION_DAYS=7 --set LAI_OLLAMA_URL=http://127.0.0.1:11434
+          curl -fsS http://127.0.0.1:8095/healthz
+          systemctl is-active lokale-ai lokale-ai-helper
+          sudo grep -q '^LAI_RETENTION_DAYS=7$' /etc/lokale-ai.env
+          sudo test -f /root/lokale-ai-admin.txt
+          sudo /opt/lokale-ai/current/venv/bin/python -m lokaleai.helper --check | grep -q '"ok": true'
+          sudo ./deploy/install.sh --no-firewall --managed-by clusterforge
+          sudo grep -q '^LAI_MANAGED_BY=clusterforge$' /etc/lokale-ai.env
+          sudo /opt/lokale-ai/current/deploy/install.sh --terug
+          curl -fsS http://127.0.0.1:8095/healthz
+          sudo /opt/lokale-ai/current/deploy/install.sh --verwijder --purge
+          ! systemctl is-active lokale-ai
+          test ! -e /opt/lokale-ai && sudo test ! -e /etc/lokale-ai.env
       - uses: actions/upload-artifact@v4
         with:
           name: bundle

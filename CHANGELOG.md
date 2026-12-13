@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.3
+
+- Standalone install in one line: `deploy/get.sh` downloads a release, checks the checksum and installs.
+- Installer: `--set LAI_*=value` (settings without editing the file), `--no-firewall`, `--verwijder`/`--uninstall` (with `--purge`).
+- docs/clusterforge.md: full ClusterForge role specification (parameters, install/update, health, backup, rollback).
+- CI tests a full systemd install, update, rollback and removal.
+
 ## 0.2.2
 
 - Services: an old generic entry on the same local port as a recognised service is removed automatically.

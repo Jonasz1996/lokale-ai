@@ -31,7 +31,19 @@ pagina Over & updates met zelfupdate (geblokkeerd als ClusterForge de installati
   lijst handelingen: systemd-units starten/stoppen (nooit ssh, docker, Proxmox, firewall of zichzelf)
   en alleen stacks uit de meegeleverde catalogus beheren.
 
-## Installeren (offline bundel)
+## Installeren (bare metal / LXC)
+
+Nodig: Debian 12/13 of Ubuntu 22.04+ met systemd, `python3` >= 3.11 + `python3-venv`, `curl`, en
+Ollama op dezelfde machine. In één regel, met internet:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Jonasz1996/lokale-ai/main/deploy/get.sh | sudo bash
+```
+
+Dat haalt de nieuwste release op, controleert de checksum en start de installer (opties zoals
+`--port 8095` of `--version 0.2.2` komen na `sudo bash -s --`).
+
+### Offline bundel
 
 Download `lokale-ai-bundle-<versie>.tar.gz` uit de releases, controleer de `.sha256` en:
 
@@ -46,6 +58,10 @@ beheerderswachtwoord staat in `/root/lokale-ai-admin.txt`. Meld aan, stel MFA in
 wijzig het wachtwoord. Instellingen staan in `/etc/lokale-ai.env`.
 
 Terug naar de vorige versie (met database): `sudo /opt/lokale-ai/current/deploy/install.sh --terug`.
+Verwijderen: `sudo /opt/lokale-ai/current/deploy/install.sh --verwijder` (gegevens blijven; `--purge` wist ze ook).
+Instellingen zonder het bestand te bewerken: `--set LAI_PUBLIC_URL=https://...` (meermaals te gebruiken).
+
+Beheerd door ClusterForge: zie [docs/clusterforge.md](docs/clusterforge.md).
 
 ## Meetproxy
 
