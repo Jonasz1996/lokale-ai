@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2
+
+- Services: "Find services" discovers AI services on the box (listening ports, systemd units, GPU processes, Ollama clients) and adds the selected ones. Runs automatically when no services are configured yet.
+
 ## 0.1.1
 
 - Model library no longer fails when Ollama's model folder is not readable for the service user.

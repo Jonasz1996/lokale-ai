@@ -5,10 +5,23 @@ from __future__ import annotations
 import asyncio
 import time
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 
-from ..context import Context, User, ctx, current_user
+from ..context import Context, User, ctx, current_user, require_admin
 from . import Plugin
+from .detect import listening_ports, running_units, suggest
+
+
+class NewService(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    url: str = Field(default="", max_length=300, pattern=r"^(https?://.+)?$")
+    unit: str = Field(default="", max_length=120, pattern=r"^[A-Za-z0-9@._-]*$")
+    client: str = Field(default="", max_length=80)
+
+
+class AddIn(BaseModel):
+    services: list[NewService] = Field(max_length=50)
 
 
 async def unit_active(unit: str) -> str:
@@ -47,7 +60,14 @@ class ServicesPlugin(Plugin):
     ]
     i18n = {
         "en": {
-            "none": "No services configured yet. Add them under Admin > Plugins > Services.",
+            "none": "No services configured yet.",
+            "detect": "Find services",
+            "detect_hint": "Looks at listening ports, running systemd services, GPU processes and Ollama clients. Read-only.",
+            "found": "Found",
+            "add_selected": "Add selected",
+            "nothing_found": "Nothing new found.",
+            "source": "Found via",
+            "remote": "other machine",
             "http": "HTTP",
             "unit": "systemd",
             "latency": "Response",
@@ -56,7 +76,14 @@ class ServicesPlugin(Plugin):
             "models": "Models",
         },
         "nl": {
-            "none": "Nog geen diensten ingesteld. Voeg ze toe onder Beheer > Plugins > Diensten.",
+            "none": "Nog geen diensten ingesteld.",
+            "detect": "Diensten zoeken",
+            "detect_hint": "Kijkt naar open poorten, systemd-diensten, GPU-processen en Ollama-clients. Alleen lezen.",
+            "found": "Gevonden",
+            "add_selected": "Geselecteerde toevoegen",
+            "nothing_found": "Niets nieuws gevonden.",
+            "source": "Gevonden via",
+            "remote": "andere machine",
             "http": "HTTP",
             "unit": "systemd",
             "latency": "Antwoord",
@@ -107,5 +134,46 @@ class ServicesPlugin(Plugin):
                 res["requests_24h"] = cnt["n"]
                 res["models"] = [m for m in (cnt["models"] or "").split(",") if m]
             return {"services": results}
+
+        @r.get("/detect")
+        async def detect(_: User = Depends(require_admin), c: Context = Depends(ctx)):
+            gpu = c.plugins.plugins.get("gpu") if c.plugins else None
+            owners = []
+            if gpu is not None:
+                snap = await gpu.snapshot(c)
+                owners = sorted({p["owner"] for p in snap.get("processes", []) if p.get("owner")})
+            clients = [
+                row["client"]
+                for row in c.db.all(
+                    "SELECT DISTINCT client FROM requests WHERE ts>? ORDER BY client", (time.time() - 30 * 86400,)
+                )
+            ]
+            found = suggest(listening_ports(), await running_units(), owners, clients, c.settings.port)
+            have = self.config(c).get("services") or []
+            keys = {(s.get("name") or "").lower() for s in have} | {s.get("unit") for s in have if s.get("unit")}
+            keys |= {s.get("url") for s in have if s.get("url")}
+            fresh = [f for f in found if f["name"].lower() not in keys and (not f["unit"] or f["unit"] not in keys)
+                     and (not f["url"] or f["url"] not in keys)]  # fmt: skip
+            return {"found": fresh}
+
+        @r.post("/add")
+        def add(body: AddIn, user: User = Depends(require_admin), c: Context = Depends(ctx)):
+            stored = c.db.get_setting("plugin.services", {}) or {}
+            current = list(stored.get("services") or [])
+            names = {(s.get("name") or "").lower() for s in current}
+            added = []
+            for svc in body.services:
+                if svc.name.lower() in names:
+                    continue
+                item = {"name": svc.name, "url": svc.url, "unit": svc.unit, "client": svc.client or svc.name}
+                current.append(item)
+                names.add(svc.name.lower())
+                added.append(svc.name)
+            if not added:
+                raise HTTPException(400, "nothing_to_add")
+            stored["services"] = current
+            c.db.set_setting("plugin.services", stored)
+            c.db.audit(user.username, "services_added", {"names": added})
+            return {"ok": True, "added": added}
 
         return r
