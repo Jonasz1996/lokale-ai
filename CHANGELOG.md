@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- Catalog: ModLab AI worker is now installable (image `ghcr.io/jonasz1996/modlab-ai-worker:1.0.0`, uses the host NVIDIA driver without nvidia-container-toolkit). An existing install is still detected and managed.
+
 ## 0.3.0
 
 - Every service is a plugin in the Plugins page: "On this machine" (installed or already running) and "Available to install".
