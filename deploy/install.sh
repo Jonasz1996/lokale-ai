@@ -143,6 +143,17 @@ if [[ $FIRST == 1 ]]; then
   printf 'LAI_ADMIN_USER=admin\nLAI_ADMIN_PASSWORD=%s\n' "$ADMIN_PW" >> "$ENVF"
 fi
 
+# Host firewall: if ufw is active, allow the web port from private networks only (once).
+if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+  LPORT="$(grep -E '^LAI_PORT=' "$ENVF" | cut -d= -f2)"
+  if ! ufw status | grep -qE "^${LPORT:-8095}/tcp .*ALLOW"; then
+    for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
+      ufw allow proto tcp from "$net" to any port "${LPORT:-8095}" comment lokale-ai >/dev/null
+    done
+    say "ufw: port ${LPORT:-8095}/tcp opened for private networks."
+  fi
+fi
+
 install -m 0644 "$HERE/deploy/systemd/"lokale-ai.service "$HERE/deploy/systemd/"lokale-ai-update.{path,service} /etc/systemd/system/
 [[ -L $PREFIX/current ]] && ln -sfn "$(readlink -f "$PREFIX/current")" "$PREFIX/previous"
 ln -sfn "$REL" "$PREFIX/current"
