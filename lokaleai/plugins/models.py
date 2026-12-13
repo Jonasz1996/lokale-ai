@@ -82,6 +82,9 @@ class ModelsPlugin(Plugin):
             "loaded_refuse": "Unload this model first.",
             "progress": "Downloads",
             "last_used": "Last used by",
+            "last_used_hint": (
+                "Ollama's log does not say which model a client used. Turn on the metering proxy (Usage) to see it here."
+            ),
             "not_enough": "Not enough free disk space",
         },
         "nl": {
@@ -103,6 +106,9 @@ class ModelsPlugin(Plugin):
             "loaded_refuse": "Ontlaad dit model eerst.",
             "progress": "Downloads",
             "last_used": "Laatst gebruikt door",
+            "last_used_hint": (
+                "Het Ollama-log zegt niet welk model een client gebruikte. Zet de meetproxy aan (Gebruik) om het hier te zien."
+            ),
             "not_enough": "Niet genoeg vrije schijfruimte",
         },
     }
@@ -126,6 +132,7 @@ class ModelsPlugin(Plugin):
                 models.append(
                     {
                         "name": m.get("name"),
+                        "digest": m.get("digest"),
                         "size": m.get("size"),
                         "modified_at": m.get("modified_at"),
                         "family": d.get("family"),
@@ -135,7 +142,8 @@ class ModelsPlugin(Plugin):
                     }
                 )
             models.sort(key=lambda x: x["name"] or "")
-            total = sum(m["size"] or 0 for m in models)
+            # Two tags of the same model (e.g. x:8b and x:latest) share one blob on disk: count it once.
+            total = sum({(m["digest"] or m["name"]): m["size"] or 0 for m in models}.values())
             return {"reachable": True, "models": models, "total": total, "free": disk_free(c)}
 
         @r.post("/estimate")

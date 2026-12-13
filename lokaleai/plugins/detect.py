@@ -177,8 +177,4 @@ def suggest(
         if 1024 <= p < 32768:
             out.append({"name": f"Port {p}", "url": f"http://127.0.0.1:{p}/", "unit": "", "client": "",
                         "source": [f"port {p}"], "unknown": True})  # fmt: skip
-    for cl in clients:
-        local = cl in ("127.0.0.1", "::1", "localhost")
-        out.append({"name": cl, "url": "", "unit": "", "client": cl, "source": ["Ollama client"], "remote": not local,
-                    "purpose": LOCAL_CLIENT if local else ""})  # fmt: skip
     return out

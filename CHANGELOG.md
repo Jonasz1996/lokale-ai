@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.2
+
+Bugfixes from the production web check:
+
+- Services: Ollama clients (IP addresses such as 127.0.0.1) are no longer listed as services; they stay under Usage. Existing client rows are tidied away automatically.
+- Services: the Ollama row counts all its requests (was 0).
+- Plugins: the old own LLM API is no longer offered as a catalog entry.
+- GPU: a process whose PID lives in another namespace (LXC) no longer shows as "[Not Found]"; it is attributed to Ollama when Ollama has a model loaded.
+- Models: total size counts a model with two tags once; a hint explains that "Last used by" needs the metering proxy.
+- Overview: tokens show "–" with "metering proxy off" instead of 0 when the proxy is off.
+- Updates: the update repository defaults to Jonasz1996/lokale-ai.
+- Installer: `--admin-user NAME` sets the name of the first admin on new installs.
+
 ## 0.3.1
 
 - Catalog: ModLab AI worker is now installable (image `ghcr.io/jonasz1996/modlab-ai-worker:1.0.0`, uses the host NVIDIA driver without nvidia-container-toolkit). An existing install is still detected and managed.

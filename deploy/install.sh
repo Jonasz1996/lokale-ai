@@ -5,6 +5,7 @@
 #   sudo ./deploy/install.sh --port 8095 --managed-by clusterforge
 #   sudo ./deploy/install.sh --set LAI_OIDC_ISSUER=https://... --set LAI_PUBLIC_URL=https://...
 #   sudo ./deploy/install.sh --no-firewall          # leave ufw alone (e.g. when ClusterForge manages it)
+#   sudo ./deploy/install.sh --admin-user jonas     # name of the first admin (new installs only; default admin)
 #   sudo ./deploy/install.sh --verwijder [--purge]  # remove (alias --uninstall); --purge also deletes data
 # Works offline: all Python wheels ship in wheels/. Does not touch Ollama or other services.
 set -euo pipefail
@@ -19,6 +20,7 @@ MANAGED=""
 ACTION=install
 FIREWALL=1
 PURGE=0
+ADMIN_USER=admin
 SETS=()
 
 while [[ $# -gt 0 ]]; do
@@ -28,9 +30,10 @@ while [[ $# -gt 0 ]]; do
     --managed-by) MANAGED="$2"; shift ;;
     --set) SETS+=("$2"); shift ;;
     --no-firewall) FIREWALL=0 ;;
+    --admin-user) ADMIN_USER="$2"; shift ;;
     --verwijder|--uninstall) ACTION=uninstall ;;
     --purge) PURGE=1 ;;
-    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -189,10 +192,11 @@ PYEOF
   fi
 done
 
+[[ "$ADMIN_USER" =~ ^[A-Za-z0-9_.@-]{1,64}$ ]] || die "Invalid --admin-user."
 ADMIN_PW=""
 if [[ $FIRST == 1 ]]; then
   ADMIN_PW="$("$PY" -c 'import secrets;print(secrets.token_urlsafe(18))')"
-  printf 'LAI_ADMIN_USER=admin\nLAI_ADMIN_PASSWORD=%s\n' "$ADMIN_PW" >> "$ENVF"
+  printf 'LAI_ADMIN_USER=%s\nLAI_ADMIN_PASSWORD=%s\n' "$ADMIN_USER" "$ADMIN_PW" >> "$ENVF"
 fi
 
 # Host firewall: if ufw is active, allow the web port from private networks only (once).
@@ -225,8 +229,8 @@ if [[ -n $ADMIN_PW ]]; then
   # Bootstrap account exists now; drop the password from the env file.
   sed -i '/^LAI_ADMIN_USER=/d;/^LAI_ADMIN_PASSWORD=/d' "$ENVF"
   umask 077
-  printf 'user: admin\npassword: %s\n' "$ADMIN_PW" > /root/lokale-ai-admin.txt
-  say "First admin: user 'admin', password in /root/lokale-ai-admin.txt (set up MFA and change it after login)."
+  printf 'user: %s\npassword: %s\n' "$ADMIN_USER" "$ADMIN_PW" > /root/lokale-ai-admin.txt
+  say "First admin: user '$ADMIN_USER', password in /root/lokale-ai-admin.txt (set up MFA and change it after login)."
 fi
 
 # Keep the last 3 releases.

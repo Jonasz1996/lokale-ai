@@ -26,7 +26,7 @@ async function draw(el, c, compact) {
   const minute = new Date().getMinutes();
   if (s.slots?.length) html += `<div class="${compact ? '' : 'card'}"><p>${c.esc(c.t('slot_now'))}: <strong>${c.esc(s.slot_now?.name || c.t('slot_free'))}</strong></p>${slotsBar(c, s.slots, minute)}</div>`;
   if (!compact) {
-    html += `<div class="card"><h2>${c.esc(c.t('processes'))}</h2><table><tr><th>GPU</th><th>PID</th><th>${c.esc(c.t('owner'))}</th><th class="num">${c.esc(c.t('mem'))}</th></tr>${s.processes.map((p) => `<tr><td>${p.gpu ?? '–'}</td><td>${p.pid}</td><td>${c.esc(p.owner || p.name)}<div class="muted">${c.esc(p.name)}</div></td><td class="num">${p.mem == null ? '–' : (p.mem / 1024).toFixed(2) + ' GB'}</td></tr>`).join('')}</table></div>`;
+    html += `<div class="card"><h2>${c.esc(c.t('processes'))}</h2><table><tr><th>GPU</th><th>PID</th><th>${c.esc(c.t('owner'))}</th><th class="num">${c.esc(c.t('mem'))}</th></tr>${s.processes.map((p) => `<tr><td>${p.gpu ?? '–'}</td><td>${p.pid}</td><td>${c.esc(p.owner || p.name || '–')}<div class="muted">${c.esc(p.name || '')}</div></td><td class="num">${p.mem == null ? '–' : (p.mem / 1024).toFixed(2) + ' GB'}</td></tr>`).join('')}</table></div>`;
   }
   el.innerHTML = html; paint(el, c);
 }

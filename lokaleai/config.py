@@ -51,7 +51,7 @@ class Settings:
     oidc_label: str = field(default_factory=lambda: os.environ.get("LAI_OIDC_LABEL", "SSO"))
     public_url: str = field(default_factory=lambda: os.environ.get("LAI_PUBLIC_URL", ""))
     # About & updates
-    update_repo: str = field(default_factory=lambda: os.environ.get("LAI_UPDATE_REPO", ""))
+    update_repo: str = field(default_factory=lambda: os.environ.get("LAI_UPDATE_REPO") or "Jonasz1996/lokale-ai")
     managed_by: str = field(default_factory=lambda: os.environ.get("LAI_MANAGED_BY", "").strip().lower())
     bmc_url: str = field(default_factory=lambda: os.environ.get("LAI_BMC_URL", ""))
     allow_external_plugins: bool = field(default_factory=lambda: _bool("LAI_ALLOW_EXTERNAL_PLUGINS", False))

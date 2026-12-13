@@ -7,7 +7,9 @@ async function list(el, c) {
   for (const m of d.models) {
     html += `<tr><td>${c.esc(m.name)}<div class="muted">${c.esc(m.family || '')}</div></td><td>${c.esc(m.parameter_size || '–')}</td><td>${c.esc(m.quantization_level || '–')}</td><td class="num">${c.fmt.bytes(m.size)}</td><td>${m.last_used ? `${c.esc(m.last_used.client)} <span class="muted">${c.esc(c.fmt.ago(m.last_used.ts))}</span>` : '–'}</td><td>${c.isAdmin ? `<button class="danger" data-del="${c.esc(m.name)}">${c.esc(c.t('delete'))}</button>` : ''}</td></tr>`;
   }
-  el.innerHTML = html + '</table>';
+  html += '</table>';
+  if (!d.models.some((m) => m.last_used)) html += `<p class="muted">${c.esc(c.t('last_used_hint'))}</p>`;
+  el.innerHTML = html;
   el.querySelectorAll('[data-del]').forEach((b) => (b.onclick = async () => {
     const name = b.dataset.del;
     if (!(await c.confirmTyped(c.t('delete_confirm'), name))) return;
