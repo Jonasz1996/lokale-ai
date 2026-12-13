@@ -19,6 +19,8 @@ from pydantic import BaseModel, Field
 from ..context import Context, User, ctx, current_user, require_admin
 from ..helper import call as helper_call
 from . import Plugin
+from .detect import listening_ports
+from .services import unit_active
 
 CATALOG_DIR = Path(__file__).resolve().parent.parent / "catalog"
 VALUE_RE = re.compile(r"^[A-Za-z0-9._:/@,+=-]{0,200}$")
@@ -70,6 +72,15 @@ def load_catalog(base: Path = CATALOG_DIR) -> dict[str, dict]:
     return out
 
 
+async def presence(m: dict, ports: set[int]) -> dict:
+    """Is this catalog entry already on the machine (installed some other way)? By unit or port."""
+    det = m.get("detect") or {}
+    units = {u: await unit_active(u) for u in det.get("units") or []}
+    port_hits = [p for p in det.get("ports") or [] if p in ports]
+    running = any(v == "active" for v in units.values()) or bool(port_hits)
+    return {"running": running, "units": units, "ports": port_hits}
+
+
 class InstallIn(BaseModel):
     id: str = Field(pattern=r"^[a-z][a-z0-9-]{1,40}$")
     env: dict[str, str] = Field(default_factory=dict)
@@ -98,6 +109,16 @@ class CatalogPlugin(Plugin):
     i18n = {
         "en": {
             "builtin": "Active plugins",
+            "on_machine": "On this machine",
+            "present": "Running on this machine",
+            "absent": "Not on this machine",
+            "managed_in_services": "Start, stop and restart under Services",
+            "protected_note": "Protected: shown only, managed by its own project",
+            "update": "Update",
+            "not_installable_yet": "Not installable from here yet",
+            "kind_native": "native",
+            "kind_adopt": "existing app",
+            "kind_compose": "container",
             "available": "Available to install",
             "on": "On",
             "settings_in_admin": "Settings: Admin",
@@ -120,6 +141,16 @@ class CatalogPlugin(Plugin):
         },
         "nl": {
             "builtin": "Actieve plugins",
+            "on_machine": "Op deze machine",
+            "present": "Draait op deze machine",
+            "absent": "Niet op deze machine",
+            "managed_in_services": "Starten, stoppen en herstarten onder Diensten",
+            "protected_note": "Beschermd: alleen getoond, beheerd door zijn eigen project",
+            "update": "Bijwerken",
+            "not_installable_yet": "Nog niet van hieruit te installeren",
+            "kind_native": "native",
+            "kind_adopt": "bestaande app",
+            "kind_compose": "container",
             "available": "Beschikbaar om te installeren",
             "on": "Aan",
             "settings_in_admin": "Instellingen: Beheer",
@@ -150,12 +181,16 @@ class CatalogPlugin(Plugin):
 
         @r.get("/list")
         async def list_(_: User = Depends(current_user), c: Context = Depends(ctx)):
-            installed = self._installed(c)
             jobs = c.state.get("catalog_jobs", {})
             ping = await helper_call(c.settings.helper_socket, {"op": "ping"}, timeout=5)
             items = []
+            ports = listening_ports()
             for cid, m in load_catalog().items():
-                items.append({**m, "installed": installed.get(cid), "job": jobs.get(cid)})
+                kind = m.get("kind", "compose")
+                present = await presence(m, ports) if kind != "compose" else None
+                job = dict(jobs[cid]) if cid in jobs else None
+                installed = self._installed(c)  # read after the job state, so "done" always comes with its result
+                items.append({**m, "kind": kind, "installed": installed.get(cid), "job": job, "present": present})
             return {"helper": bool(ping.get("ok")), "items": items}
 
         @r.post("/install")
@@ -163,7 +198,10 @@ class CatalogPlugin(Plugin):
             m = load_catalog().get(body.id)
             if m is None:
                 raise HTTPException(404, "not_in_catalog")
-            if body.id in self._installed(c):
+            kind = m.get("kind", "compose")
+            if kind == "adopt":
+                raise HTTPException(400, "not_installable")
+            if body.id in self._installed(c) or (kind == "native" and (await presence(m, listening_ports()))["running"]):
                 raise HTTPException(409, "already_installed")
             env = check_env(m, body.env)
             jobs = c.state.setdefault("catalog_jobs", {})
@@ -190,11 +228,40 @@ class CatalogPlugin(Plugin):
             self._add_service(c, m, installed[body.id]["env"])
             return {"ok": True}
 
+        @r.post("/update")
+        async def update(body: InstallIn, user: User = Depends(require_admin), c: Context = Depends(ctx)):
+            """Native entries: run the shipped update script (e.g. a newer Ollama). Models stay."""
+            m = load_catalog().get(body.id)
+            if m is None or m.get("kind") != "native":
+                raise HTTPException(400, "not_native")
+            env = check_env(m, body.env)
+            jobs = c.state.setdefault("catalog_jobs", {})
+            if jobs.get(body.id, {}).get("status") == "running":
+                raise HTTPException(409, "busy")
+            jobs[body.id] = {"status": "running", "action": "update", "started": time.time()}
+            c.db.audit(user.username, "catalog_update", {"id": body.id})
+
+            async def run() -> None:
+                res = await helper_call(c.settings.helper_socket, {"op": "script", "id": body.id, "action": "update", "env": env})
+                ok = bool(res.get("ok"))
+                err = None if ok else (res.get("error") or (res.get("out") or "")[-300:])
+                jobs[body.id].update(finished=time.time(), status="done" if ok else "error", error=err)
+
+            c.state.setdefault("tasks", set()).add(asyncio.create_task(run()))
+            return {"ok": True}
+
         @r.post("/remove")
         async def remove(body: RemoveIn, user: User = Depends(require_admin), c: Context = Depends(ctx)):
             if body.confirm.strip() != body.id:
                 raise HTTPException(400, "confirm_mismatch")
-            res = await helper_call(c.settings.helper_socket, {"op": "uninstall", "id": body.id, "purge": body.purge})
+            m = load_catalog().get(body.id) or {}
+            if m.get("kind") == "adopt":
+                raise HTTPException(400, "not_installable")
+            if m.get("kind") == "native":
+                req = {"op": "script", "id": body.id, "action": "uninstall", "env": {}}
+            else:
+                req = {"op": "uninstall", "id": body.id, "purge": body.purge}
+            res = await helper_call(c.settings.helper_socket, req)
             c.db.audit(user.username, "catalog_remove", {"id": body.id, "purge": body.purge, "ok": res.get("ok")})
             if not res.get("ok") and res.get("error") != "not_installed":
                 raise HTTPException(502, res.get("error") or (res.get("out") or "failed")[-300:])
@@ -208,23 +275,31 @@ class CatalogPlugin(Plugin):
 
     async def _install(self, c: Context, m: dict, env: dict) -> None:
         job = c.state["catalog_jobs"][m["id"]]
-        res = await helper_call(c.settings.helper_socket, {"op": "install", "id": m["id"], "env": env})
+        if m.get("kind") == "native":
+            req = {"op": "script", "id": m["id"], "action": "install", "env": env}
+        else:
+            req = {"op": "install", "id": m["id"], "env": env}
+        res = await helper_call(c.settings.helper_socket, req)
         job["finished"] = time.time()
         if not res.get("ok"):
             job.update(status="error", error=res.get("error") or (res.get("out") or "")[-300:])
             return
-        job["status"] = "done"
         installed = self._installed(c)
         installed[m["id"]] = {"at": time.time(), "env": public_env(m, env)}
         c.db.set_setting("catalog.installed", installed)
         self._add_service(c, m, env)
+        job["status"] = "done"
 
     def _add_service(self, c: Context, m: dict, env: dict) -> None:
         stored = c.db.get_setting("plugin.services", {}) or {}
         prev = next((s for s in stored.get("services") or [] if s.get("catalog") == m["id"]), {})
         services = [s for s in stored.get("services") or [] if s.get("catalog") != m["id"]]
         port = str(env.get(m.get("port_var") or "", ""))
-        url = f"http://127.0.0.1:{port}{m['health']}" if port and m.get("health") else ""
+        health = m.get("health") or ""
+        if health.startswith("http"):
+            url = health
+        else:
+            url = f"http://127.0.0.1:{port}{health}" if port and health else ""
         name = m["name"].get("en") if isinstance(m.get("name"), dict) else m["id"]
         desc = m.get("description") or {}
         purpose = prev.get("purpose") or (desc.get("en", "") if isinstance(desc, dict) else "")

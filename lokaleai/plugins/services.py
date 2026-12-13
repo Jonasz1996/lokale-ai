@@ -166,6 +166,30 @@ async def first_ok(c: Context, port: int) -> str:
     return ""
 
 
+def plugin_for(svc: dict) -> str | None:
+    """The catalog entry (plugin) this service belongs to, by unit or local port."""
+    from .catalog import load_catalog
+
+    m = re.match(r"^http://127\.0\.0\.1:(\d+)", svc.get("url") or "")
+    port = int(m.group(1)) if m else None
+    for cid, man in load_catalog().items():
+        det = man.get("detect") or {}
+        if (svc.get("unit") and svc["unit"] in (det.get("units") or [])) or (port and port in (det.get("ports") or [])):
+            return cid
+    return None
+
+
+def adopt_stack(svc: dict) -> str | None:
+    """Catalog id of an existing compose stack (declared in the shipped manifest) this service runs in."""
+    from .catalog import load_catalog
+
+    cid = plugin_for(svc)
+    man = load_catalog().get(cid or "") or {}
+    if man.get("kind") == "adopt" and (man.get("adopt") or {}).get("compose_dir") and not man.get("protected"):
+        return cid
+    return None
+
+
 def client_aliases(c: Context) -> dict[str, str]:
     """Client names per IP as set in the Usage plugin."""
     usage = c.plugins.plugins.get("usage") if c.plugins else None
@@ -258,6 +282,7 @@ class ServicesPlugin(Plugin):
             "models": "Models",
             "purpose": "Used for",
             "used_by": "Used by",
+            "local": "this machine",
             "edit": "Edit",
             "save": "Save",
             "forget": "Remove from list",
@@ -288,6 +313,7 @@ class ServicesPlugin(Plugin):
             "models": "Modellen",
             "purpose": "Waarvoor",
             "used_by": "Gebruikt door",
+            "local": "deze machine",
             "edit": "Bewerken",
             "save": "Opslaan",
             "forget": "Uit lijst",
@@ -426,7 +452,7 @@ class ServicesPlugin(Plugin):
             label = by_client.get(cl) or cl
             if label == cl and IP_RE.match(cl):
                 host = await host_name(cl)
-                label = f"{host} ({cl})" if host else ("this machine" if cl in ("127.0.0.1", "::1") else cl)
+                label = f"{host} ({cl})" if host else ("@local" if cl in ("127.0.0.1", "::1") else cl)
             out.append(label)
         return out
 
@@ -456,9 +482,10 @@ class ServicesPlugin(Plugin):
                 )
                 res["requests_24h"] = cnt["n"]
                 res["protected"] = is_protected(svc, self.config(c).get("protected") or [])
-                res["manageable"] = bool(svc.get("unit") or svc.get("catalog")) and not res["protected"]
+                res["manageable"] = bool(svc.get("unit") or svc.get("catalog") or adopt_stack(svc)) and not res["protected"]
                 res["catalog"] = svc.get("catalog")
                 res["purpose"] = svc.get("purpose") or auto_purpose(svc)
+                res["plugin"] = svc.get("catalog") or plugin_for(svc)
                 res["used_by_manual"] = svc.get("used_by") or ""
                 res["used_by"] = [u for u in (svc.get("used_by") or "").split(",") if u.strip()]
                 k = known_item(svc)
@@ -482,6 +509,8 @@ class ServicesPlugin(Plugin):
                 req = {"op": "compose", "id": svc["catalog"], "action": "up" if body.action == "start" else body.action}
             elif svc.get("unit"):
                 req = {"op": "unit", "unit": svc["unit"], "action": body.action}
+            elif adopt_stack(svc):
+                req = {"op": "compose", "id": adopt_stack(svc), "action": "up" if body.action == "start" else body.action}
             else:
                 raise HTTPException(400, "not_manageable")
             res = await helper_call(c.settings.helper_socket, req, timeout=300)

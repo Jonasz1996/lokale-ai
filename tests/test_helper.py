@@ -54,13 +54,47 @@ def calls(log: Path) -> list[str]:
 def test_catalog_manifests_valid():
     cat = load_catalog()
     assert {"open-webui", "whisper-asr", "wyoming-whisper", "wyoming-piper"} <= set(cat)
+    assert {"ollama", "llm-api", "modlab-ai-worker", "aiverslag", "pentest-orchestrator"} <= set(cat)
     for cid, m in cat.items():
-        assert m["id"] == cid and m["name"]["nl"] and m["name"]["en"]
+        assert m["id"] == cid and m["name"]["nl"] and m["name"]["en"] and m["description"]["nl"]
         keys = {v["key"] for v in m["env"]}
-        assert m["port_var"] in keys
-        compose = (helper.Config().catalog / cid / "compose.yml").read_text()
-        for k in keys:
-            assert "${" + k in compose, (cid, k)
+        kind = m.get("kind", "compose")
+        d = helper.Config().catalog / cid
+        if kind == "compose":
+            assert m["port_var"] in keys
+            compose = (d / "compose.yml").read_text()
+            for k in keys:
+                assert "${" + k in compose, (cid, k)
+        elif kind == "native":
+            assert all((d / f"{a}.sh").exists() for a in ("install", "update", "uninstall"))
+        else:
+            assert kind == "adopt" and m["detect"]
+
+
+def test_helper_native_and_adopt(helper_env, tmp_path, monkeypatch):
+    cfg, log = helper_env
+    # Native: runs the shipped script with only the declared variables (here with a fake catalog).
+    cat = tmp_path / "cat"
+    (cat / "tool").mkdir(parents=True)
+    (cat / "tool" / "manifest.json").write_text('{"id":"tool","kind":"native","env":[{"key":"V","default":"1"}],"adopt":{}}')
+    (cat / "tool" / "install.sh").write_text('echo "installed V=$V X=${X:-none}"\n')
+    cfg.catalog = cat
+    res = helper.handle(cfg, {"op": "script", "id": "tool", "action": "install", "env": {"V": "2", "X": "evil"}})
+    assert res["ok"] and "installed V=2 X=none" in res["out"]
+    assert helper.handle(cfg, {"op": "script", "id": "tool", "action": "uninstall"})["error"] == "refused"  # no script
+    assert helper.handle(cfg, {"op": "install", "id": "tool"})["error"] == "not_in_catalog"
+    # Adopt: start/stop an existing compose dir declared in the manifest, never down.
+    stack = tmp_path / "stack"
+    stack.mkdir()
+    (stack / "docker-compose.yml").write_text("services: {}\n")
+    (cat / "worker").mkdir()
+    (cat / "worker" / "manifest.json").write_text(
+        json.dumps({"id": "worker", "kind": "adopt", "adopt": {"compose_dir": str(stack)}})
+    )
+    assert helper.handle(cfg, {"op": "compose", "id": "worker", "action": "restart"})["ok"]
+    assert calls(log)[-1].endswith("compose restart")
+    assert helper.handle(cfg, {"op": "compose", "id": "worker", "action": "down"})["error"] == "refused"
+    assert helper.handle(cfg, {"op": "compose", "id": "worker", "action": "pull"})["error"] == "refused"
 
 
 def test_helper_unit_ops(helper_env):
@@ -200,6 +234,7 @@ def test_catalog_secret_never_returned(admin, helper_env):
         if item["job"]["status"] != "running":
             break
         time.sleep(0.05)
+    assert item["installed"], item["job"]
     assert item["installed"]["env"]["OPENAI_API_KEY"] is True
     assert admin.post("/api/p/catalog/configure", json={"id": "open-webui", "env": {"PORT": "3091"}}).status_code == 200
     assert "sk-geheim-42" in (cfg.services / "open-webui" / ".env").read_text()

@@ -7,6 +7,7 @@ unix socket (group lokaleai, mode 0660). The helper only knows a fixed set of op
 * compose  up/stop/restart/down/ps of a stack that Lokale AI installed itself (own folder only)
 * install  copy a catalog entry (shipped with the release, never sent by the app) into the
            services folder, write its .env from declared variables only, and start it
+* script   run install/update/uninstall.sh of a native catalog entry (e.g. Ollama)
 * configure change the variables of an installed stack (secrets stay unless replaced) and recreate it
 * uninstall stop and remove such a stack (volumes are kept unless purge is set)
 
@@ -67,6 +68,16 @@ def _compose(cfg: Config, sid: str, *args: str, timeout: int = 600) -> dict:
     )
 
 
+COMPOSE_FILES = ("compose.yml", "compose.yaml", "docker-compose.yml", "docker-compose.yaml")
+
+
+def _manifest(cfg: Config, sid: str) -> dict:
+    try:
+        return json.loads((cfg.catalog / sid / "manifest.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
 def _build_env(manifest: dict, env_in: dict, old: dict[str, str]) -> tuple[dict[str, str], str | None]:
     """Only declared variables. Secrets: an empty value keeps the old one."""
     env: dict[str, str] = {}
@@ -120,14 +131,40 @@ def handle(cfg: Config, req: dict) -> dict:
         return {"ok": False, "error": "bad_id"}
     if op == "compose":
         action = req.get("action")
-        if action not in COMPOSE_ACTIONS or not (cfg.services / sid / "compose.yml").exists():
-            return {"ok": False, "error": "refused"}
         args = {"up": ["up", "-d"], "ps": ["ps", "--format", "json"]}.get(action, [action])
-        return _compose(cfg, sid, *args)
+        if action in COMPOSE_ACTIONS and (cfg.services / sid / "compose.yml").exists():
+            return _compose(cfg, sid, *args)
+        # An existing stack that the shipped manifest declares (adopted, not installed by us):
+        # only start/stop/restart/ps, never down or pull.
+        adopt = _manifest(cfg, sid).get("adopt") or {}
+        d = Path(adopt.get("compose_dir") or "/nonexistent")
+        if action in {"up", "stop", "restart", "ps"} and d.is_absolute() and any((d / f).exists() for f in COMPOSE_FILES):
+            return _run([cfg.docker, "compose", *args], timeout=600, cwd=d)
+        return {"ok": False, "error": "refused"}
+    if op == "script":
+        # Native install/update/uninstall with a script shipped in the catalog (e.g. Ollama).
+        action = req.get("action")
+        m = _manifest(cfg, sid)
+        script = cfg.catalog / sid / f"{action}.sh"
+        if m.get("kind") != "native" or action not in {"install", "update", "uninstall"} or not script.exists():
+            return {"ok": False, "error": "refused"}
+        env, err = _build_env(m, req.get("env") or {}, {})
+        if err:
+            return {"ok": False, "error": err}
+        run_env = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", **env}
+        try:
+            p = subprocess.run(
+                ["/bin/sh", str(script)], capture_output=True, text=True, timeout=1800, cwd=script.parent, env=run_env
+            )
+            return {"ok": p.returncode == 0, "code": p.returncode, "out": (p.stdout + p.stderr)[-4000:]}
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            return {"ok": False, "code": -1, "out": str(exc)}
     if op == "install":
         src = cfg.catalog / sid
         if not (src / "manifest.json").exists() or not (src / "compose.yml").exists():
             return {"ok": False, "error": "not_in_catalog"}
+        if _manifest(cfg, sid).get("kind", "compose") != "compose":
+            return {"ok": False, "error": "not_compose"}
         dst = cfg.services / sid
         if dst.exists():
             return {"ok": False, "error": "already_installed"}
