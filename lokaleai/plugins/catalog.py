@@ -187,7 +187,7 @@ class CatalogPlugin(Plugin):
             ports = listening_ports()
             for cid, m in load_catalog().items():
                 kind = m.get("kind", "compose")
-                present = await presence(m, ports) if kind != "compose" else None
+                present = await presence(m, ports) if m.get("detect") else None
                 job = dict(jobs[cid]) if cid in jobs else None
                 installed = self._installed(c)  # read after the job state, so "done" always comes with its result
                 items.append({**m, "kind": kind, "installed": installed.get(cid), "job": job, "present": present})
@@ -201,7 +201,7 @@ class CatalogPlugin(Plugin):
             kind = m.get("kind", "compose")
             if kind == "adopt":
                 raise HTTPException(400, "not_installable")
-            if body.id in self._installed(c) or (kind == "native" and (await presence(m, listening_ports()))["running"]):
+            if body.id in self._installed(c) or (m.get("detect") and (await presence(m, listening_ports()))["running"]):
                 raise HTTPException(409, "already_installed")
             env = check_env(m, body.env)
             jobs = c.state.setdefault("catalog_jobs", {})

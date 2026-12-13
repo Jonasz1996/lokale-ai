@@ -20,7 +20,7 @@ async function draw(root, c) {
       <p>${chips.map((x) => `<span class="chip">${c.esc(x)}</span>`).join(' ')} <span class="chip mono">${c.esc(m.image)}</span></p>`;
     if (busy) return h + `<p>${c.esc(c.t('busy'))}</p></div>`;
     if (job && job.status === 'error') h += `<p class="err">${c.esc(job.error || 'error')}</p>`;
-    if (m.kind === 'adopt' || (m.kind === 'native' && !m.installed)) {
+    if (m.kind === 'adopt' || (m.kind !== 'adopt' && !m.installed && m.present && m.present.running)) {
       if (m.present && m.present.running) {
         h += `<p><span class="dot ok"></span>${c.esc(c.t('present'))}${m.present.ports.length ? ` · ${c.esc(c.t('port'))} ${m.present.ports.join(', ')}` : ''}</p>`;
         h += m.protected ? `<p class="muted">${c.esc(c.t('protected_note'))}</p>` : `<p><a href="#/p/services">${c.esc(c.t('managed_in_services'))}</a></p>`;

@@ -1,0 +1,22 @@
+services:
+  ai-worker:
+    image: ghcr.io/jonasz1996/modlab-ai-worker:1.0.0
+    restart: unless-stopped
+    ports:
+      - "${PORT}:7860"
+    devices:
+      - /dev/nvidia${AI_WORKER_GPU}:/dev/nvidia${AI_WORKER_GPU}
+      - /dev/nvidiactl:/dev/nvidiactl
+      - /dev/nvidia-uvm:/dev/nvidia-uvm
+    volumes:
+      - models:/models/extra
+      - ${NVIDIA_LIB_DIR}/libcuda.so.1:/usr/local/nvidia/lib64/libcuda.so.1:ro
+      - ${NVIDIA_LIB_DIR}/libnvidia-ml.so.1:/usr/local/nvidia/lib64/libnvidia-ml.so.1:ro
+      - ${NVIDIA_LIB_DIR}/libnvidia-ptxjitcompiler.so.1:/usr/local/nvidia/lib64/libnvidia-ptxjitcompiler.so.1:ro
+      - ${NVIDIA_LIB_DIR}/libnvidia-nvvm.so.4:/usr/local/nvidia/lib64/libnvidia-nvvm.so.4:ro
+    environment:
+      UPSCALE_TILE: ${UPSCALE_TILE}
+      LD_LIBRARY_PATH: /usr/local/nvidia/lib64
+      CUDA_VISIBLE_DEVICES: "0"
+volumes:
+  models:
