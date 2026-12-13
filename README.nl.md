@@ -1,0 +1,55 @@
+# Lokale AI
+
+*[English](README.md)*
+
+Een kleine, snelle webinterface die alles toont wat op je lokale AI-machine draait: welke modellen
+geladen zijn en wie ze gebruikt, de modelbibliotheek, GPU-geheugen en -belasting in de tijd,
+requests en tokens per client, en de status van de AI-diensten eromheen. Elke functie is een plugin.
+
+## Functies
+
+| Plugin | Wat hij doet |
+|---|---|
+| **Actieve modellen** | Wat Ollama in het geheugen heeft (VRAM/CPU, vervaltijd), welke clients het recent gebruikten, laden op vraag, ontladen met getypte bevestiging. VRAM per model in de tijd. |
+| **Modelbibliotheek** | Alle gedownloade modellen met grootte, familie, kwantisatie en laatste gebruiker. Nieuwe modellen downloaden met een schatting tegenover de vrije schijfruimte, verwijderen met getypte bevestiging (geweigerd zolang geladen). |
+| **GPU** | VRAM, belasting, temperatuur en vermogen per GPU (nvidia-smi), processen op de GPU met eigenaar (systemd-unit, container of eigen label) en een optioneel tijdslotplan per klokuur. |
+| **Gebruik** | Requests, tokens in/uit, gemiddelde en totale tijd per client over 1 uur tot 30 dagen. Alleen-lezen uit Ollama's requestlog, of exact (model + tokens) via de optionele meetproxy. |
+| **Diensten** | Alleen-lezen status van de andere AI-diensten op de machine (HTTP, systemd-unit, uptime, requests en modellen in de laatste 24 u). |
+
+Kern: lokale login met TOTP-MFA (werkt altijd op zichzelf), optionele OIDC (bv. Authentik) die
+alleen aan bestaande accounts koppelt, rollen beheerder/kijker, auditlog, interface in EN/NL,
+pagina Over & updates met zelfupdate (geblokkeerd als ClusterForge de installatie beheert).
+
+### Veiligheid
+
+* Alleen lezen tegenover andere diensten. Niets wordt ontladen, verwijderd of aangepast zonder
+  expliciete actie van een beheerder met MFA; ontladen en verwijderen vragen de getypte modelnaam.
+* De meetproxy staat standaard **uit**. Clients gaan er pas door als jij ze ernaar laat wijzen.
+* Geen telemetrie. Draait als eigen gebruiker zonder rechten, met systemd-sandboxing.
+
+## Installeren (offline bundel)
+
+Download `lokale-ai-bundle-<versie>.tar.gz` uit de releases, controleer de `.sha256` en:
+
+```bash
+tar xzf lokale-ai-bundle-<versie>.tar.gz
+cd lokale-ai-<versie>
+sudo ./deploy/install.sh
+```
+
+Alle Python-wheels zitten in de bundel, dus de machine heeft geen internet nodig. Het eerste
+beheerderswachtwoord staat in `/root/lokale-ai-admin.txt`. Meld aan, stel MFA in onder Account en
+wijzig het wachtwoord. Instellingen staan in `/etc/lokale-ai.env`.
+
+Terug naar de vorige versie (met database): `sudo /opt/lokale-ai/current/deploy/install.sh --terug`.
+
+## Meetproxy
+
+Zet `LAI_PROXY_ENABLED=1`. De proxy luistert op `LAI_PROXY_PORT` (standaard 11435) en stuurt alles
+door naar Ollama. Laat een client naar die poort wijzen in plaats van 11434 en zijn requests worden
+geteld met model en tokens. Benoem clients per IP onder Beheer > Plugins > Gebruik, of laat ze een
+`X-Client-Name`-header meesturen. Zet clients één voor één over.
+
+## Licentie
+
+[AGPL-3.0](LICENSE)

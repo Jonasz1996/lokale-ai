@@ -1,0 +1,222 @@
+"""Model library plugin: list, download (pull) with a disk-space estimate, delete with confirmation."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import shutil
+import time
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+
+from ..context import Context, User, ctx, current_user, require_admin
+from . import Plugin
+from .ollama import ollama_get
+
+MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:-]{0,199}$")
+REGISTRY = "https://registry.ollama.ai"
+
+
+def split_name(model: str) -> tuple[str, str] | None:
+    """'qwen3:8b' -> ('library/qwen3', '8b'); 'user/m' -> ('user/m','latest'); other registries -> None."""
+    name, _, tag = model.partition(":")
+    tag = tag or "latest"
+    if name.count("/") > 1 or "." in name.split("/")[0] or ".." in model:
+        return None
+    if "/" not in name:
+        name = "library/" + name
+    return name, tag
+
+
+def disk_free(c: Context) -> int | None:
+    d = c.settings.ollama_models_dir
+    if not d or not Path(d).exists():
+        return None
+    return shutil.disk_usage(d).free
+
+
+class ModelIn(BaseModel):
+    model: str = Field(min_length=1, max_length=200)
+
+
+class DeleteIn(ModelIn):
+    confirm: str = Field(max_length=200)
+
+
+class ModelsPlugin(Plugin):
+    id = "models"
+    version = "0.1.0"
+    order = 20
+    name = {"en": "Model library", "nl": "Modelbibliotheek"}
+    description = {
+        "en": "All downloaded models, download new ones with a disk estimate, delete with confirmation.",
+        "nl": "Alle gedownloade modellen, nieuwe downloaden met schijfschatting, verwijderen met bevestiging.",
+    }
+    i18n = {
+        "en": {
+            "library": "Downloaded models",
+            "size": "Size",
+            "family": "Family",
+            "params": "Parameters",
+            "quant": "Quantisation",
+            "modified": "Modified",
+            "pull": "Download model",
+            "pull_hint": "Name as on ollama.com, e.g. llama3.2:3b",
+            "estimate": "Check size",
+            "est_size": "Download size",
+            "free": "Free disk space",
+            "unknown": "unknown",
+            "pull_start": "Download",
+            "delete": "Delete",
+            "delete_confirm": "Type the model name to delete it from disk. This cannot be undone.",
+            "loaded_refuse": "Unload this model first.",
+            "progress": "Downloads",
+            "last_used": "Last used by",
+            "not_enough": "Not enough free disk space",
+        },
+        "nl": {
+            "library": "Gedownloade modellen",
+            "size": "Grootte",
+            "family": "Familie",
+            "params": "Parameters",
+            "quant": "Kwantisatie",
+            "modified": "Gewijzigd",
+            "pull": "Model downloaden",
+            "pull_hint": "Naam zoals op ollama.com, bv. llama3.2:3b",
+            "estimate": "Grootte nakijken",
+            "est_size": "Downloadgrootte",
+            "free": "Vrije schijfruimte",
+            "unknown": "onbekend",
+            "pull_start": "Downloaden",
+            "delete": "Verwijderen",
+            "delete_confirm": "Typ de modelnaam om hem van schijf te verwijderen. Dit kan niet ongedaan.",
+            "loaded_refuse": "Ontlaad dit model eerst.",
+            "progress": "Downloads",
+            "last_used": "Laatst gebruikt door",
+            "not_enough": "Niet genoeg vrije schijfruimte",
+        },
+    }
+
+    def router(self) -> APIRouter:
+        r = APIRouter(tags=["models"])
+
+        @r.get("/list")
+        async def list_models(_: User = Depends(current_user), c: Context = Depends(ctx)):
+            try:
+                tags = await ollama_get(c, "/api/tags")
+            except Exception as exc:  # noqa: BLE001
+                return {"reachable": False, "error": type(exc).__name__, "models": [], "free": disk_free(c)}
+            usage = {
+                r["model"]: {"client": r["client"], "ts": r["ts"]}
+                for r in c.db.all("SELECT model, client, MAX(ts) AS ts FROM requests WHERE model IS NOT NULL GROUP BY model")
+            }
+            models = []
+            for m in tags.get("models", []):
+                d = m.get("details", {})
+                models.append(
+                    {
+                        "name": m.get("name"),
+                        "size": m.get("size"),
+                        "modified_at": m.get("modified_at"),
+                        "family": d.get("family"),
+                        "parameter_size": d.get("parameter_size"),
+                        "quantization_level": d.get("quantization_level"),
+                        "last_used": usage.get(m.get("name")),
+                    }
+                )
+            models.sort(key=lambda x: x["name"] or "")
+            total = sum(m["size"] or 0 for m in models)
+            return {"reachable": True, "models": models, "total": total, "free": disk_free(c)}
+
+        @r.post("/estimate")
+        async def estimate(body: ModelIn, _: User = Depends(require_admin), c: Context = Depends(ctx)):
+            if not MODEL_RE.match(body.model):
+                raise HTTPException(400, "bad_model_name")
+            size = None
+            parts = split_name(body.model)
+            if parts:
+                try:
+                    res = await c.http.get(
+                        f"{REGISTRY}/v2/{parts[0]}/manifests/{parts[1]}",
+                        headers={"Accept": "application/vnd.docker.distribution.manifest.v2+json"},
+                        timeout=15,
+                    )
+                    if res.status_code == 200:
+                        man = res.json()
+                        size = sum(layer.get("size", 0) for layer in man.get("layers", []))
+                        size += man.get("config", {}).get("size", 0)
+                    elif res.status_code == 404:
+                        raise HTTPException(404, "model_not_found")
+                except HTTPException:
+                    raise
+                except Exception:  # noqa: BLE001
+                    size = None
+            free = disk_free(c)
+            fits = None if size is None or free is None else size < free
+            return {"model": body.model, "size": size, "free": free, "fits": fits}
+
+        @r.post("/pull")
+        async def pull(body: ModelIn, user: User = Depends(require_admin), c: Context = Depends(ctx)):
+            if not MODEL_RE.match(body.model):
+                raise HTTPException(400, "bad_model_name")
+            pulls = c.state.setdefault("pulls", {})
+            if body.model in pulls and pulls[body.model]["status"] not in {"success", "error"}:
+                raise HTTPException(409, "already_pulling")
+            pulls[body.model] = {"status": "starting", "completed": 0, "total": 0, "started": time.time(), "by": user.username}
+            c.db.audit(user.username, "model_pull", {"model": body.model})
+            c.state.setdefault("tasks", set()).add(asyncio.create_task(_pull(c, body.model)))
+            return {"ok": True}
+
+        @r.get("/pulls")
+        def pulls(_: User = Depends(current_user), c: Context = Depends(ctx)):
+            return c.state.get("pulls", {})
+
+        @r.post("/delete")
+        async def delete(body: DeleteIn, user: User = Depends(require_admin), c: Context = Depends(ctx)):
+            if body.confirm.strip() != body.model:
+                raise HTTPException(400, "confirm_mismatch")
+            ps = await ollama_get(c, "/api/ps")
+            if any(m.get("name") == body.model for m in ps.get("models", [])):
+                raise HTTPException(409, "model_loaded")
+            res = await c.http.request(
+                "DELETE", c.settings.ollama_url.rstrip("/") + "/api/delete", json={"model": body.model}, timeout=60
+            )
+            c.db.audit(user.username, "model_delete", {"model": body.model, "status": res.status_code})
+            if res.status_code != 200:
+                raise HTTPException(502, res.text[:300])
+            return {"ok": True}
+
+        return r
+
+
+async def _pull(c: Context, model: str) -> None:
+    st = c.state["pulls"][model]
+    try:
+        async with c.http.stream(
+            "POST", c.settings.ollama_url.rstrip("/") + "/api/pull", json={"model": model, "stream": True}, timeout=None
+        ) as res:
+            if res.status_code != 200:
+                st.update(status="error", error=(await res.aread()).decode(errors="replace")[:300])
+                return
+            async for line in res.aiter_lines():
+                if not line.strip():
+                    continue
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if "error" in ev:
+                    st.update(status="error", error=str(ev["error"])[:300])
+                    return
+                st["status"] = ev.get("status", st["status"])
+                if ev.get("total"):
+                    st["total"], st["completed"] = ev["total"], ev.get("completed", 0)
+        if st["status"] != "error":
+            st["status"] = "success"
+    except Exception as exc:  # noqa: BLE001
+        st.update(status="error", error=type(exc).__name__)
+    finally:
+        st["finished"] = time.time()

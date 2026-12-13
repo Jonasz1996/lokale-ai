@@ -1,0 +1,29 @@
+[Unit]
+Description=Lokale AI web interface
+After=network-online.target ollama.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=lokaleai
+Group=lokaleai
+SupplementaryGroups=systemd-journal
+EnvironmentFile=/etc/lokale-ai.env
+ExecStart=/opt/lokale-ai/current/venv/bin/lokale-ai
+Restart=always
+RestartSec=3
+# Hardening: read-only system, own data dir only.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/lokale-ai
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

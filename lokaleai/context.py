@@ -1,0 +1,97 @@
+"""Shared application context and request dependencies."""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+import httpx
+from fastapi import HTTPException, Request
+
+from .config import Settings
+from .db import DB
+
+if TYPE_CHECKING:
+    from .plugins import PluginRegistry
+
+SESSION_COOKIE = "lai_session"
+
+
+@dataclass
+class User:
+    id: int
+    username: str
+    role: str
+    totp_enabled: bool
+    oidc_linked: bool
+    mfa_ok: bool
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role == "admin"
+
+    def public(self) -> dict[str, Any]:
+        return {
+            "username": self.username,
+            "role": self.role,
+            "totp_enabled": self.totp_enabled,
+            "oidc_linked": self.oidc_linked,
+        }
+
+
+@dataclass
+class Context:
+    settings: Settings
+    db: DB
+    http: httpx.AsyncClient
+    plugins: PluginRegistry | None = None
+    started: float = field(default_factory=time.time)
+    state: dict[str, Any] = field(default_factory=dict)
+
+
+def ctx(request: Request) -> Context:
+    return request.app.state.ctx
+
+
+def _load_user(c: Context, token: str | None) -> User | None:
+    if not token:
+        return None
+    row = c.db.one(
+        "SELECT u.id,u.username,u.role,u.totp_enabled,u.oidc_sub,s.mfa_ok,s.expires FROM sessions s "
+        "JOIN users u ON u.id=s.user_id WHERE s.token=?",
+        (token,),
+    )
+    if row is None or row["expires"] < time.time():
+        return None
+    return User(
+        id=row["id"],
+        username=row["username"],
+        role=row["role"],
+        totp_enabled=bool(row["totp_enabled"]),
+        oidc_linked=bool(row["oidc_sub"]),
+        mfa_ok=bool(row["mfa_ok"]),
+    )
+
+
+def optional_user(request: Request) -> User | None:
+    return _load_user(ctx(request), request.cookies.get(SESSION_COOKIE))
+
+
+def current_user(request: Request) -> User:
+    user = optional_user(request)
+    if user is None:
+        raise HTTPException(401, "login_required")
+    if user.totp_enabled and not user.mfa_ok:
+        raise HTTPException(401, "mfa_required")
+    return user
+
+
+def require_admin(request: Request) -> User:
+    user = current_user(request)
+    if not user.is_admin:
+        raise HTTPException(403, "admin_required")
+    if not user.totp_enabled:
+        # Admin actions need MFA set up first (local login + MFA principle).
+        raise HTTPException(403, "mfa_setup_required")
+    return user

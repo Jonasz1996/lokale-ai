@@ -1,0 +1,63 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -e '.[dev]'
+      - run: ruff check . && ruff format --check .
+      - run: pytest -q
+  ui-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install -e '.[dev]'
+      - run: npm install --no-save playwright@1 && npx playwright install --with-deps chromium
+      - run: bash tests/ui/run.sh
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: bash deploy/build-bundle.sh
+      - name: Offline install test (no index)
+        run: |
+          set -e
+          cd dist && tar xzf lokale-ai-bundle-*.tar.gz && cd lokale-ai-*/
+          python3 -m venv /tmp/v && /tmp/v/bin/pip install --no-index --find-links wheels lokale-ai
+          LAI_DATA_DIR=/tmp/d /tmp/v/bin/lokale-ai & sleep 3
+          curl -fsS http://127.0.0.1:8095/healthz
+          bash -n deploy/install.sh && bash -n deploy/update.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle
+          path: dist/lokale-ai-bundle-*
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t lokale-ai:ci .
+      - run: |
+          docker run -d --name lai -p 8095:8095 lokale-ai:ci
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:8095/healthz && exit 0; sleep 1; done
+          docker logs lai; exit 1

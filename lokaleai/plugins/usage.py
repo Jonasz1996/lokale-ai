@@ -1,0 +1,301 @@
+"""Usage plugin: requests, tokens and time per client over a time span.
+
+Two sources:
+* log  - read-only: Ollama's request log (journal). Gives client IP, path, status and
+         duration, no tokens or model. Always safe, changes nothing.
+* proxy - optional metering proxy (LAI_PROXY_ENABLED=1) on its own port. Clients that
+         point at it are counted with model and tokens. Off by default; clients are
+         moved one at a time.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import shlex
+import time
+from collections import deque
+
+import httpx
+from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi.responses import Response, StreamingResponse
+
+from ..context import Context, User, ctx, current_user
+from . import Plugin
+
+GIN_RE = re.compile(
+    r"\[GIN\]\s+(\d{4}/\d{2}/\d{2})\s+-\s+(\d{2}:\d{2}:\d{2})\s+\|\s+(\d{3})\s+\|\s+([\d.µnmsh]+)\s+\|\s+([\w.:\[\]%-]+)\s+\|\s+(\w+)\s+\"([^\"]+)\""
+)
+NOISE_PATHS = {"/api/ps", "/api/tags", "/api/version", "/", "/api/show"}
+DUR_RE = re.compile(r"([\d.]+)(h|ms|µs|us|ns|m|s)")
+_UNIT_MS = {"h": 3600000, "m": 60000, "s": 1000, "ms": 1, "µs": 0.001, "us": 0.001, "ns": 0.000001}
+
+
+def parse_duration_ms(text: str) -> float:
+    return round(sum(float(v) * _UNIT_MS[u] for v, u in DUR_RE.findall(text)), 3)
+
+
+def parse_gin(line: str) -> dict | None:
+    m = GIN_RE.search(line)
+    if not m:
+        return None
+    date, clock, status, dur, ip, method, path = m.groups()
+    ts = time.mktime(time.strptime(f"{date} {clock}", "%Y/%m/%d %H:%M:%S"))
+    return {"ts": ts, "status": int(status), "duration_ms": parse_duration_ms(dur), "ip": ip, "method": method, "path": path}
+
+
+def client_name(clients: dict, ip: str, header: str | None = None) -> str:
+    if header:
+        return header[:64]
+    return (clients or {}).get(ip) or ip
+
+
+def extract_tokens(tail: str) -> tuple[int | None, int | None]:
+    """Find token counts in the last JSON object(s) of an Ollama or OpenAI-style response."""
+    for line in reversed(tail.strip().splitlines()):
+        line = line.strip()
+        if line.startswith("data:"):
+            line = line[5:].strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if "eval_count" in obj or "prompt_eval_count" in obj:
+            return obj.get("prompt_eval_count"), obj.get("eval_count")
+        usage = obj.get("usage")
+        if isinstance(usage, dict):
+            return usage.get("prompt_tokens"), usage.get("completion_tokens")
+    return None, None
+
+
+def record(c: Context, **row) -> None:
+    c.db.execute(
+        "INSERT INTO requests(ts,client,source,model,endpoint,status,duration_ms,prompt_tokens,completion_tokens) "
+        "VALUES(?,?,?,?,?,?,?,?,?)",
+        (
+            row["ts"],
+            row["client"],
+            row["source"],
+            row.get("model"),
+            row.get("endpoint"),
+            row.get("status"),
+            row.get("duration_ms"),
+            row.get("prompt_tokens"),
+            row.get("completion_tokens"),
+        ),
+    )
+
+
+HOP_HEADERS = {"host", "content-length", "connection", "transfer-encoding", "keep-alive", "x-client-name"}
+
+
+def build_proxy(c: Context, plugin: UsagePlugin) -> FastAPI:
+    """ASGI app that forwards everything to Ollama and records usage."""
+    proxy = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    upstream = httpx.AsyncClient(base_url=c.settings.ollama_url, timeout=None)
+
+    @proxy.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS"])
+    async def forward(path: str, request: Request):
+        body = await request.body()
+        model = None
+        if body[:1] == b"{":
+            try:
+                model = json.loads(body).get("model")
+            except (ValueError, AttributeError):
+                pass
+        if isinstance(model, str) and model and ":" not in model:
+            model += ":latest"
+        headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP_HEADERS}
+        ip = request.client.host if request.client else "?"
+        name = client_name(plugin.config(c).get("clients") or {}, ip, request.headers.get("x-client-name"))
+        start = time.time()
+        req = upstream.build_request(request.method, "/" + path, params=request.query_params, headers=headers, content=body)
+        res = await upstream.send(req, stream=True)
+        tail: deque[bytes] = deque(maxlen=64)
+        track = request.method == "POST" and path not in {"api/pull", "api/push", "api/create", "api/blobs"}
+
+        async def stream():
+            try:
+                async for chunk in res.aiter_raw():
+                    if track:
+                        tail.append(chunk[-4096:])
+                    yield chunk
+            finally:
+                await res.aclose()
+                if track:
+                    p, cpl = extract_tokens(b"".join(tail)[-65536:].decode(errors="replace"))
+                    record(
+                        c,
+                        ts=start,
+                        client=name,
+                        source="proxy",
+                        model=model,
+                        endpoint="/" + path,
+                        status=res.status_code,
+                        duration_ms=round((time.time() - start) * 1000, 1),
+                        prompt_tokens=p,
+                        completion_tokens=cpl,
+                    )
+
+        out_headers = {k: v for k, v in res.headers.items() if k.lower() not in HOP_HEADERS | {"content-encoding"}}
+        if request.method == "HEAD":
+            await res.aclose()
+            return Response(status_code=res.status_code, headers=out_headers)
+        return StreamingResponse(stream(), status_code=res.status_code, headers=out_headers)
+
+    proxy.state.upstream = upstream
+    return proxy
+
+
+class UsagePlugin(Plugin):
+    id = "usage"
+    version = "0.1.0"
+    order = 40
+    interval = 30
+    name = {"en": "Usage", "nl": "Gebruik"}
+    description = {
+        "en": "Requests, tokens and time per client over a chosen period.",
+        "nl": "Requests, tokens en tijd per client over een gekozen periode.",
+    }
+    settings_schema = [
+        {
+            "key": "clients",
+            "type": "json",
+            "default": {},
+            "label": {"en": 'Client names per IP: {"10.0.0.5": "Media"}', "nl": 'Clientnamen per IP: {"10.0.0.5": "Media"}'},
+        },
+        {
+            "key": "read_log",
+            "type": "bool",
+            "default": True,
+            "label": {"en": "Read Ollama's request log (read-only)", "nl": "Ollama-requestlog lezen (alleen lezen)"},
+        },
+    ]
+    i18n = {
+        "en": {
+            "per_client": "Per client",
+            "client": "Client",
+            "requests": "Requests",
+            "tokens_in": "Tokens in",
+            "tokens_out": "Tokens out",
+            "avg_time": "Avg. time",
+            "gpu_time": "Total time",
+            "models": "Models",
+            "chart_req": "Requests per client",
+            "chart_tok": "Tokens per client",
+            "proxy_off": "Metering proxy is off: tokens and models are only counted for clients that use the proxy.",
+            "proxy_on": "Metering proxy listens on port",
+            "source": "Source",
+        },
+        "nl": {
+            "per_client": "Per client",
+            "client": "Client",
+            "requests": "Requests",
+            "tokens_in": "Tokens in",
+            "tokens_out": "Tokens uit",
+            "avg_time": "Gem. tijd",
+            "gpu_time": "Totale tijd",
+            "models": "Modellen",
+            "chart_req": "Requests per client",
+            "chart_tok": "Tokens per client",
+            "proxy_off": "Meetproxy staat uit: tokens en modellen worden alleen geteld voor clients die de proxy gebruiken.",
+            "proxy_on": "Meetproxy luistert op poort",
+            "source": "Bron",
+        },
+    }
+
+    async def collect(self, c: Context) -> None:
+        cfg = self.config(c)
+        if not cfg.get("read_log"):
+            return
+        since = c.db.get_setting("usage.log_since", time.time() - 3600)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *shlex.split(c.settings.ollama_log_cmd),
+                "--since",
+                f"@{int(since)}",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            out, _ = await asyncio.wait_for(proc.communicate(), 20)
+        except Exception:  # noqa: BLE001
+            return
+        seen = set(c.state.get("usage_seen", []))
+        new_seen, newest = [], since
+        for line in out.decode(errors="replace").splitlines():
+            ev = parse_gin(line)
+            if not ev or ev["ts"] < since:
+                continue
+            key = line.strip()
+            new_seen.append(key)
+            if key in seen:
+                continue
+            newest = max(newest, ev["ts"])
+            if ev["path"] in NOISE_PATHS or ev["method"] in {"HEAD", "OPTIONS"}:
+                continue
+            if c.settings.proxy_enabled and ev["ip"] in {"127.0.0.1", "::1"}:
+                continue  # counted by the proxy already
+            record(
+                c,
+                ts=ev["ts"],
+                client=client_name(cfg.get("clients") or {}, ev["ip"]),
+                source="log",
+                endpoint=ev["path"],
+                status=ev["status"],
+                duration_ms=ev["duration_ms"],
+            )
+        c.state["usage_seen"] = new_seen[-2000:]
+        c.db.set_setting("usage.log_since", newest)
+
+    def router(self) -> APIRouter:
+        r = APIRouter(tags=["usage"])
+
+        @r.get("/summary")
+        def summary(hours: float = 24, _: User = Depends(current_user), c: Context = Depends(ctx)):
+            since = time.time() - hours * 3600
+            rows = c.db.all(
+                "SELECT client, COUNT(*) AS requests, SUM(prompt_tokens) AS tin, SUM(completion_tokens) AS tout, "
+                "AVG(duration_ms) AS avg_ms, SUM(duration_ms) AS total_ms, GROUP_CONCAT(DISTINCT model) AS models, "
+                "GROUP_CONCAT(DISTINCT source) AS sources FROM requests WHERE ts>? GROUP BY client ORDER BY requests DESC",
+                (since,),
+            )
+            return {
+                "proxy": {"enabled": c.settings.proxy_enabled, "port": c.settings.proxy_port},
+                "clients": [
+                    {
+                        "client": x["client"],
+                        "requests": x["requests"],
+                        "tokens_in": x["tin"] or 0,
+                        "tokens_out": x["tout"] or 0,
+                        "avg_ms": round(x["avg_ms"] or 0, 1),
+                        "total_ms": round(x["total_ms"] or 0, 1),
+                        "models": [m for m in (x["models"] or "").split(",") if m],
+                        "sources": (x["sources"] or "").split(","),
+                    }
+                    for x in rows
+                ],
+            }
+
+        @r.get("/timeline")
+        def timeline(hours: float = 24, buckets: int = 48, _: User = Depends(current_user), c: Context = Depends(ctx)):
+            now = time.time()
+            since = now - hours * 3600
+            step = max(hours * 3600 / max(min(buckets, 500), 1), 60)
+            rows = c.db.all(
+                "SELECT client, CAST((ts-?)/? AS INTEGER) AS b, COUNT(*) AS n, "
+                "SUM(COALESCE(prompt_tokens,0)+COALESCE(completion_tokens,0)) AS tok "
+                "FROM requests WHERE ts>? GROUP BY client,b ORDER BY b",
+                (since, step, since),
+            )
+            req: dict[str, list] = {}
+            tok: dict[str, list] = {}
+            for x in rows:
+                t = since + x["b"] * step
+                req.setdefault(x["client"], []).append([t, x["n"], x["n"]])
+                tok.setdefault(x["client"], []).append([t, x["tok"], x["tok"]])
+            return {"requests": req, "tokens": tok, "step": step}
+
+        return r

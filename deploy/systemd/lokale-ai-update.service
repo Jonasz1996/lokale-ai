@@ -1,0 +1,7 @@
+[Unit]
+Description=Update Lokale AI to the latest release
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/lokale-ai.env
+ExecStart=/opt/lokale-ai/current/deploy/update.sh

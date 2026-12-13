@@ -1,0 +1,79 @@
+# Lokale AI
+
+*[Nederlands](README.nl.md)*
+
+A small, fast web interface that shows everything running on your local AI box: which models are
+loaded and who uses them, the model library, GPU memory and load over time, requests and tokens per
+client, and the health of the AI services around it. Every feature is a plugin.
+
+![Overview](docs/overview.png)
+
+## Features
+
+| Plugin | What it does |
+|---|---|
+| **Running models** | What Ollama has in memory (VRAM/CPU split, expiry), which clients used it recently, load on demand, unload with typed confirmation. VRAM per model over time. |
+| **Model library** | All downloaded models with size, family, quantisation and last user. Download new models with a size estimate against free disk, delete with typed confirmation (refused while loaded). |
+| **GPU** | VRAM, load, temperature and power per GPU (nvidia-smi), processes on the GPU with their owner (systemd unit, container or your own label), and an optional time-slot plan per clock hour. |
+| **Usage** | Requests, tokens in/out, average and total time per client for 1 h to 30 days. Read-only from Ollama's request log, or exact (model + tokens) through the optional metering proxy. |
+| **Services** | Read-only status of the other AI services on the box (HTTP health, systemd unit, uptime, requests and models in the last 24 h). |
+
+Core: local login with TOTP MFA (always works on its own), optional OIDC (e.g. Authentik) that only
+links to existing accounts, admin/viewer roles, audit log, EN/NL interface, About & updates page with
+self-update (blocked when ClusterForge manages the install).
+
+### Safety
+
+* Read-only towards other services. Nothing is unloaded, deleted or reconfigured without an explicit
+  admin action with MFA, and unload/delete need the model name typed as confirmation.
+* The metering proxy is **off** by default. Clients only pass through it once you point them at it.
+* No telemetry. Runs as its own unprivileged user with systemd sandboxing.
+
+## Install (bare metal / LXC, offline bundle)
+
+Download `lokale-ai-bundle-<version>.tar.gz` from the releases, check the `.sha256`, then:
+
+```bash
+tar xzf lokale-ai-bundle-<version>.tar.gz
+cd lokale-ai-<version>
+sudo ./deploy/install.sh            # add --port 8095 to change the port
+```
+
+The bundle contains all Python wheels, so no internet access is needed on the box. The first admin
+password is written to `/root/lokale-ai-admin.txt`. Log in, set up MFA under Account, change the
+password. Settings live in `/etc/lokale-ai.env` (see [deploy/lokale-ai.env.example](deploy/lokale-ai.env.example)).
+
+Roll back to the previous version (database included): `sudo /opt/lokale-ai/current/deploy/install.sh --terug`.
+
+### Docker
+
+```bash
+docker run -d --name lokale-ai --network host --gpus all -v lokale-ai:/data \
+  -e LAI_PROXY_ENABLED=1 ghcr.io/OWNER/lokale-ai:<version>
+```
+
+## Metering proxy
+
+Set `LAI_PROXY_ENABLED=1`. The proxy listens on `LAI_PROXY_PORT` (default 11435) and forwards
+everything to Ollama. Point a client at it instead of port 11434 and its requests are counted with
+model and tokens. Name clients by IP under Admin > Plugins > Usage, or let them send an
+`X-Client-Name` header. Move clients one at a time.
+
+## Plugins
+
+Built-in plugins can be switched on and off and configured under Admin > Plugins. External plugins
+(zip with `manifest.json`, `plugin.py`, `ui.js`) can be installed from the dashboard when
+`LAI_ALLOW_EXTERNAL_PLUGINS=1`. See [docs/plugins.md](docs/plugins.md).
+
+## Development
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate && pip install -e '.[dev]'
+pytest && ruff check .
+python -m tests.fake_ollama 11999 &      # fake Ollama for local testing
+LAI_DATA_DIR=./data LAI_OLLAMA_URL=http://127.0.0.1:11999 LAI_NVIDIA_SMI=tests/fixtures/nvidia-smi lokale-ai
+```
+
+## License
+
+[AGPL-3.0](LICENSE)

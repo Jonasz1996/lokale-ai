@@ -1,0 +1,216 @@
+"""GPU plugin: VRAM, load, temperature and power over time, processes on the GPU, time slots."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import shlex
+import time
+from pathlib import Path
+
+from fastapi import APIRouter, Depends
+
+from ..context import Context, User, ctx, current_user
+from . import Plugin
+
+GPU_FIELDS = "index,uuid,name,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw,power.limit"
+PROC_FIELDS = "gpu_uuid,pid,process_name,used_memory"
+
+
+async def run(cmd: str, *args: str, timeout: float = 10) -> str:
+    proc = await asyncio.create_subprocess_exec(
+        *shlex.split(cmd), *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
+    )
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+    except TimeoutError:
+        proc.kill()
+        raise
+    if proc.returncode != 0:
+        raise RuntimeError(f"exit {proc.returncode}")
+    return out.decode(errors="replace")
+
+
+def _num(v: str) -> float | None:
+    try:
+        return float(v)
+    except ValueError:
+        return None
+
+
+def parse_gpus(text: str) -> list[dict]:
+    gpus = []
+    for line in text.strip().splitlines():
+        p = [x.strip() for x in line.split(",")]
+        if len(p) < 9:
+            continue
+        gpus.append(
+            {
+                "index": int(p[0]),
+                "uuid": p[1],
+                "name": p[2],
+                "mem_used": _num(p[3]),
+                "mem_total": _num(p[4]),
+                "util": _num(p[5]),
+                "temp": _num(p[6]),
+                "power": _num(p[7]),
+                "power_limit": _num(p[8]),
+            }
+        )
+    return gpus
+
+
+def describe_pid(pid: int, labels: dict[str, str]) -> str:
+    """Best-effort owner of a GPU process: label rule, systemd unit, container or command."""
+    try:
+        cmd = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
+    except OSError:
+        cmd = ""
+    try:
+        cgroup = Path(f"/proc/{pid}/cgroup").read_text()
+    except OSError:
+        cgroup = ""
+    for pattern, label in (labels or {}).items():
+        try:
+            if re.search(pattern, cmd) or re.search(pattern, cgroup):
+                return label
+        except re.error:
+            continue
+    m = re.search(r"/([\w@.-]+\.service)", cgroup)
+    if m:
+        return m.group(1)
+    m = re.search(r"docker[-/]([0-9a-f]{12})", cgroup)
+    if m:
+        return f"container {m.group(1)}"
+    return cmd[:80]
+
+
+def current_slot(slots: list[dict], minute: int) -> dict | None:
+    for s in slots or []:
+        try:
+            if int(s["start"]) <= minute < int(s["end"]):
+                return s
+        except (KeyError, TypeError, ValueError):
+            continue
+    return None
+
+
+class GpuPlugin(Plugin):
+    id = "gpu"
+    version = "0.1.0"
+    order = 30
+    interval = 15
+    name = {"en": "GPU", "nl": "GPU"}
+    description = {
+        "en": "VRAM, load, temperature and power per GPU over time, who is on the GPU and the time-slot plan.",
+        "nl": "VRAM, belasting, temperatuur en vermogen per GPU in de tijd, wie op de GPU zit en het tijdslotplan.",
+    }
+    settings_schema = [
+        {
+            "key": "slots",
+            "type": "json",
+            "default": [],
+            "label": {
+                "en": 'Time slots per clock hour, e.g. [{"name":"Reports","start":0,"end":15}]',
+                "nl": 'Tijdsloten per klokuur, bv. [{"name":"Verslag","start":0,"end":15}]',
+            },
+        },
+        {
+            "key": "process_labels",
+            "type": "json",
+            "default": {},
+            "label": {
+                "en": 'Name GPU processes: {"regex": "label"} on command line or cgroup',
+                "nl": 'GPU-processen benoemen: {"regex": "label"} op commandoregel of cgroup',
+            },
+        },
+    ]
+    i18n = {
+        "en": {
+            "no_gpu": "No GPU data (nvidia-smi not available)",
+            "mem": "VRAM",
+            "util": "Load",
+            "temp": "Temperature",
+            "power": "Power",
+            "processes": "Processes on the GPU",
+            "owner": "Owner",
+            "slot_now": "Current time slot",
+            "slot_free": "free",
+            "slots": "Time-slot plan (minutes of each hour)",
+            "chart_mem": "VRAM used (GB)",
+            "chart_util": "GPU load (%)",
+        },
+        "nl": {
+            "no_gpu": "Geen GPU-gegevens (nvidia-smi niet beschikbaar)",
+            "mem": "VRAM",
+            "util": "Belasting",
+            "temp": "Temperatuur",
+            "power": "Vermogen",
+            "processes": "Processen op de GPU",
+            "owner": "Eigenaar",
+            "slot_now": "Huidig tijdslot",
+            "slot_free": "vrij",
+            "slots": "Tijdslotplan (minuten van elk uur)",
+            "chart_mem": "VRAM in gebruik (GB)",
+            "chart_util": "GPU-belasting (%)",
+        },
+    }
+
+    async def snapshot(self, c: Context) -> dict:
+        cfg = self.config(c)
+        try:
+            gpus = parse_gpus(await run(c.settings.nvidia_smi, f"--query-gpu={GPU_FIELDS}", "--format=csv,noheader,nounits"))
+        except Exception:  # noqa: BLE001
+            return {"available": False, "gpus": [], "processes": []}
+        procs = []
+        try:
+            text = await run(c.settings.nvidia_smi, f"--query-compute-apps={PROC_FIELDS}", "--format=csv,noheader,nounits")
+            by_uuid = {g["uuid"]: g["index"] for g in gpus}
+            for line in text.strip().splitlines():
+                p = [x.strip() for x in line.split(",")]
+                if len(p) < 4 or not p[1].isdigit():
+                    continue
+                pid = int(p[1])
+                procs.append(
+                    {
+                        "gpu": by_uuid.get(p[0]),
+                        "pid": pid,
+                        "name": p[2].rsplit("/", 1)[-1],
+                        "mem": _num(p[3]),
+                        "owner": describe_pid(pid, cfg.get("process_labels") or {}),
+                    }
+                )
+        except Exception:  # noqa: BLE001
+            pass
+        for g in gpus:
+            g.pop("uuid", None)
+        return {"available": True, "gpus": gpus, "processes": procs}
+
+    async def collect(self, c: Context) -> None:
+        snap = await self.snapshot(c)
+        rows = []
+        for g in snap["gpus"]:
+            i = g["index"]
+            for key, val in (("mem", g["mem_used"]), ("util", g["util"]), ("temp", g["temp"]), ("power", g["power"])):
+                if val is not None:
+                    rows.append((f"gpu.{i}.{key}", val / 1024 if key == "mem" else val))
+        if rows:
+            c.db.add_samples(rows)
+
+    def router(self) -> APIRouter:
+        r = APIRouter(tags=["gpu"])
+
+        @r.get("/status")
+        async def status(_: User = Depends(current_user), c: Context = Depends(ctx)):
+            snap = await self.snapshot(c)
+            slots = self.config(c).get("slots") or []
+            snap["slots"] = slots
+            snap["slot_now"] = current_slot(slots, time.localtime().tm_min)
+            return snap
+
+        @r.get("/history")
+        def history(hours: float = 24, _: User = Depends(current_user), c: Context = Depends(ctx)):
+            now = time.time()
+            return c.db.series("gpu.", now - hours * 3600, now)
+
+        return r

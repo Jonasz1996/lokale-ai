@@ -1,0 +1,22 @@
+# Example. Ollama is expected on the host; the journal log reader does not work inside a container,
+# so per-client counts come from the metering proxy here.
+services:
+  lokale-ai:
+    image: ghcr.io/OWNER/lokale-ai:latest
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      LAI_OLLAMA_URL: http://127.0.0.1:11434
+      LAI_PROXY_ENABLED: "1"
+      LAI_OLLAMA_LOG_CMD: "true"
+    volumes:
+      - lokale-ai-data:/data
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+volumes:
+  lokale-ai-data:
