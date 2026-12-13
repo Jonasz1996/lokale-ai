@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+
+- Services: an old generic entry on the same local port as a recognised service is removed automatically.
+
 ## 0.2.1
 
 - Services keep themselves up to date: new AI services (known products and AI systemd units such as an own LLM API) are added automatically, services whose unit is gone are removed, and port-only guesses that do not answer like that product disappear. Removed by hand stays removed.
