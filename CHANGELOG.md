@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1
+
+- Services keep themselves up to date: new AI services (known products and AI systemd units such as an own LLM API) are added automatically, services whose unit is gone are removed, and port-only guesses that do not answer like that product disappear. Removed by hand stays removed.
+- "Used for" is filled automatically (known products, the unit's own systemd description) and a new "Used by" column shows who uses a service (for Ollama: the clients of the last 7 days, by name).
+- Renaming a client IP in Services also names it in Usage.
+- The Catalog page is now "Plugins": all active plugins with on/off, and the services you can install.
+
 ## 0.2.0
 
 - New root helper (`lokale-ai-helper.service`, unix socket, fixed operations only). The web app itself stays unprivileged.

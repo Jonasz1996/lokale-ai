@@ -1,3 +1,5 @@
+const lang = () => document.documentElement.lang || 'en';
+const tr = (v) => (v && typeof v === 'object' ? v[lang()] || v.en || '' : v || '');
 // Services on this box (read-only status) + discovery for admins.
 async function draw(el, c, compact) {
   const d = await c.api('/status');
@@ -11,7 +13,7 @@ async function draw(el, c, compact) {
     if (!s.manageable) return edit;
     return ['start', 'restart', 'stop'].map((a) => `<button data-a="${a}" data-i="${i}">${c.esc(c.t(a))}</button>`).join(' ') + ' ' + edit;
   };
-  el.innerHTML = `<table><tr><th></th><th>${c.esc(c.t('name'))}</th><th>${c.esc(c.t('purpose'))}</th><th>${c.esc(c.t('http'))}</th><th>${c.esc(c.t('unit'))}</th><th class="num">${c.esc(c.t('latency'))}</th><th class="num">${c.esc(c.t('uptime'))}</th><th class="num">${c.esc(c.t('requests_24h'))}</th><th>${c.esc(c.t('models'))}</th>${admin ? '<th></th>' : ''}</tr>${d.services.map((s, i) => `<tr><td><span class="dot ${s.up ? 'ok' : 'bad'}"></span></td><td>${c.esc(s.name)}${s.catalog ? ` <span class="chip">${c.esc(c.t('managed_by_lai'))}</span>` : ''}</td><td class="muted">${c.esc(s.purpose || '–')}</td><td>${s.http ?? '–'}</td><td>${c.esc(s.unit ?? '–')}</td><td class="num">${c.fmt.ms(s.latency_ms)}</td><td class="num">${s.uptime == null ? '–' : s.uptime + '%'}</td><td class="num">${c.fmt.num(s.requests_24h)}</td><td>${s.models.map((m) => `<span class="chip">${c.esc(m)}</span>`).join('')}</td>${admin ? `<td>${acts(s, i)}</td>` : ''}</tr>`).join('')}</table>`;
+  el.innerHTML = `<table><tr><th></th><th>${c.esc(c.t('name'))}</th><th>${c.esc(c.t('purpose'))}</th><th>${c.esc(c.t('used_by'))}</th><th>${c.esc(c.t('http'))}</th><th>${c.esc(c.t('unit'))}</th><th class="num">${c.esc(c.t('latency'))}</th><th class="num">${c.esc(c.t('uptime'))}</th><th class="num">${c.esc(c.t('requests_24h'))}</th><th>${c.esc(c.t('models'))}</th>${admin ? '<th></th>' : ''}</tr>${d.services.map((s, i) => `<tr><td><span class="dot ${s.up ? 'ok' : 'bad'}"></span></td><td>${c.esc(s.name)}${s.catalog ? ` <span class="chip">${c.esc(c.t('managed_by_lai'))}</span>` : ''}</td><td class="muted">${c.esc(tr(s.purpose) || '–')}</td><td>${(s.used_by || []).length ? s.used_by.map((u) => `<span class="chip">${c.esc(u)}</span>`).join('') : '<span class="muted">–</span>'}</td><td>${s.http ?? '–'}</td><td>${c.esc(s.unit ?? '–')}</td><td class="num">${c.fmt.ms(s.latency_ms)}</td><td class="num">${s.uptime == null ? '–' : s.uptime + '%'}</td><td class="num">${c.fmt.num(s.requests_24h)}</td><td>${s.models.map((m) => `<span class="chip">${c.esc(m)}</span>`).join('')}</td>${admin ? `<td>${acts(s, i)}</td>` : ''}</tr>`).join('')}</table>`;
   el.querySelectorAll('button[data-a]').forEach((b) => (b.onclick = async () => {
     const s = d.services[+b.dataset.i];
     const action = b.dataset.a;
@@ -24,14 +26,14 @@ async function draw(el, c, compact) {
     const s = d.services[+b.dataset.e];
     const tr = b.closest('tr');
     const form = document.createElement('tr');
-    form.innerHTML = `<td></td><td colspan="9"><form class="row"><label>${c.esc(c.t('name'))} <input name="n" maxlength="80"></label><label>${c.esc(c.t('purpose'))} <input name="p" maxlength="200" size="40"></label><label>${c.esc(c.t('client_label'))} <input name="c" maxlength="80"></label><button class="primary">${c.esc(c.t('save'))}</button>${s.catalog ? '' : `<button type="button" class="danger" data-f title="${c.esc(c.t('forget_hint'))}">${c.esc(c.t('forget'))}</button>`}</form></td>`;
+    form.innerHTML = `<td></td><td colspan="11"><form class="row"><label>${c.esc(c.t('name'))} <input name="n" maxlength="80"></label><label>${c.esc(c.t('purpose'))} <input name="p" maxlength="200" size="34"></label><label>${c.esc(c.t('used_by'))} <input name="u" maxlength="200" size="24"></label><label>${c.esc(c.t('client_label'))} <input name="c" maxlength="80"></label><button class="primary">${c.esc(c.t('save'))}</button>${s.catalog ? '' : `<button type="button" class="danger" data-f title="${c.esc(c.t('forget_hint'))}">${c.esc(c.t('forget'))}</button>`}</form></td>`;
     const f = form.querySelector('form');
-    f.n.value = s.name; f.p.value = s.purpose || ''; f.c.value = s.client || '';
+    f.n.value = s.name; f.p.value = typeof s.purpose === 'string' ? s.purpose : ''; f.u.value = s.used_by_manual || ''; f.c.value = s.client || '';
     tr.after(form);
     b.disabled = true;
     f.onsubmit = async (e) => {
       e.preventDefault();
-      try { await c.api('/edit', { body: { name: s.name, new_name: f.n.value.trim(), purpose: f.p.value.trim(), client: f.c.value.trim() } }); draw(el, c, false); } catch (err) { c.toast(c.errText(err)); }
+      try { await c.api('/edit', { body: { name: s.name, new_name: f.n.value.trim(), purpose: f.p.value.trim(), used_by: f.u.value.trim(), client: f.c.value.trim() } }); draw(el, c, false); } catch (err) { c.toast(c.errText(err)); }
     };
     const fb = form.querySelector('[data-f]');
     if (fb) fb.onclick = async () => { try { await c.api('/forget', { body: { name: s.name } }); draw(el, c, false); } catch (err) { c.toast(c.errText(err)); } };
@@ -43,7 +45,7 @@ async function detect(box, c, onAdded) {
   box.innerHTML = `<p class="muted">…</p>`;
   const d = await c.api('/detect');
   if (!d.found.length) { box.innerHTML = `<p class="muted">${c.esc(c.t('nothing_found'))}</p>`; return; }
-  box.innerHTML = `<h2>${c.esc(c.t('found'))}</h2><table><tr><th></th><th>Name</th><th>${c.esc(c.t('source'))}</th><th>URL</th><th>${c.esc(c.t('unit'))}</th></tr>${d.found.map((f, i) => `<tr><td><input type="checkbox" data-i="${i}" ${f.unknown ? '' : 'checked'}></td><td><input data-n="${i}" value="${c.esc(f.name)}"><div class="muted">${c.esc(f.purpose || '')}</div></td><td>${f.source.map((s) => `<span class="chip">${c.esc(s)}</span>`).join('')}${f.remote ? ` <span class="chip">${c.esc(c.t('remote'))}</span>` : ''}</td><td class="mono">${c.esc(f.url || '–')}</td><td class="mono">${c.esc(f.unit || '–')}</td></tr>`).join('')}</table><p><button class="primary">${c.esc(c.t('add_selected'))}</button></p>`;
+  box.innerHTML = `<h2>${c.esc(c.t('found'))}</h2><table><tr><th></th><th>Name</th><th>${c.esc(c.t('source'))}</th><th>URL</th><th>${c.esc(c.t('unit'))}</th></tr>${d.found.map((f, i) => `<tr><td><input type="checkbox" data-i="${i}" ${f.unknown ? '' : 'checked'}></td><td><input data-n="${i}" value="${c.esc(f.name)}"><div class="muted">${c.esc(tr(f.purpose))}</div></td><td>${f.source.map((s) => `<span class="chip">${c.esc(s)}</span>`).join('')}${f.remote ? ` <span class="chip">${c.esc(c.t('remote'))}</span>` : ''}</td><td class="mono">${c.esc(f.url || '–')}</td><td class="mono">${c.esc(f.unit || '–')}</td></tr>`).join('')}</table><p><button class="primary">${c.esc(c.t('add_selected'))}</button></p>`;
   box.querySelector('button.primary').onclick = async () => {
     const services = [];
     box.querySelectorAll('[data-i]').forEach((cb) => {

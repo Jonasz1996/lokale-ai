@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+import socket
 import time
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -12,7 +14,7 @@ from pydantic import BaseModel, Field
 from ..context import Context, User, ctx, current_user, require_admin
 from ..helper import call as helper_call
 from . import Plugin
-from .detect import CATALOG, listening_ports, running_units, suggest
+from .detect import CATALOG, LOCAL_CLIENT, listening_ports, running_units, suggest, unit_matches
 
 
 class NewService(BaseModel):
@@ -27,6 +29,7 @@ class EditIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     new_name: str = Field(default="", max_length=80)
     purpose: str = Field(default="", max_length=200)
+    used_by: str = Field(default="", max_length=200)
     client: str = Field(default="", max_length=80)
 
 
@@ -78,6 +81,107 @@ class AddIn(BaseModel):
     services: list[NewService] = Field(max_length=50)
 
 
+IP_RE = re.compile(r"^(\d{1,3}(\.\d{1,3}){3}|[0-9a-fA-F:]+)$")
+_DNS: dict[str, tuple[float, str]] = {}
+
+
+async def host_name(ip: str) -> str:
+    """Reverse DNS for an Ollama client IP (cached 1 h). Returns the short hostname or ''."""
+    if not IP_RE.match(ip) or ip in ("127.0.0.1", "::1"):
+        return ""
+    hit = _DNS.get(ip)
+    if hit and hit[0] > time.time():
+        return hit[1]
+    try:
+        name = (await asyncio.wait_for(asyncio.to_thread(socket.gethostbyaddr, ip), 2))[0].split(".")[0]
+    except Exception:  # noqa: BLE001
+        name = ""
+    _DNS[ip] = (time.time() + 3600, name)
+    return name
+
+
+async def unit_loadstate(unit: str) -> str:
+    if not unit or not all(ch.isalnum() or ch in "@._-" for ch in unit):
+        return "unknown"
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "systemctl", "show", "-p", "LoadState", "--value", unit,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )  # fmt: skip
+        out, _ = await asyncio.wait_for(proc.communicate(), 5)
+        return out.decode().strip() or "unknown"
+    except Exception:  # noqa: BLE001
+        return "unknown"
+
+
+def auto_purpose(svc: dict) -> dict | str:
+    """Default "used for" text ({en, nl}) when the admin did not write one."""
+    cl = svc.get("client") or svc.get("name") or ""
+    if cl in ("127.0.0.1", "::1"):
+        return LOCAL_CLIENT
+    k = known_item(svc)
+    if k and k.get("purpose"):
+        return k["purpose"]
+    if svc.get("unit_description"):
+        return svc["unit_description"]
+    if IP_RE.match(cl):
+        return {"en": "Ollama client on another machine", "nl": "Ollama-client op een andere machine"}
+    return ""
+
+
+async def unit_info(unit: str) -> dict[str, str]:
+    if not unit or not all(ch.isalnum() or ch in "@._-" for ch in unit):
+        return {}
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "systemctl", "show", "-p", "Description", "-p", "ExecStart", unit,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )  # fmt: skip
+        out, _ = await asyncio.wait_for(proc.communicate(), 5)
+    except Exception:  # noqa: BLE001
+        return {}
+    return dict(ln.split("=", 1) for ln in out.decode(errors="replace").splitlines() if "=" in ln)
+
+
+PORT_RE = re.compile(r"(?:--port[= ]|-p |:)(\d{2,5})\b")
+
+
+def exec_port(execstart: str) -> int | None:
+    """Port from an ExecStart line such as `uvicorn app:app --port 8000` or `--bind 0.0.0.0:8000`."""
+    for m in PORT_RE.finditer(execstart or ""):
+        p = int(m.group(1))
+        if 1024 <= p < 65536:
+            return p
+    return None
+
+
+async def first_ok(c: Context, port: int) -> str:
+    for path in ("/health", "/healthz", "/api/health", "/docs", "/"):
+        url = f"http://127.0.0.1:{port}{path}"
+        try:
+            if 200 <= (await c.http.get(url, timeout=3)).status_code < 300:
+                return url
+        except Exception:  # noqa: BLE001
+            return ""
+    return ""
+
+
+def client_aliases(c: Context) -> dict[str, str]:
+    """Client names per IP as set in the Usage plugin."""
+    usage = c.plugins.plugins.get("usage") if c.plugins else None
+    names = usage.config(c).get("clients") if usage else {}
+    return {k: v for k, v in (names or {}).items() if isinstance(k, str) and isinstance(v, str) and v}
+
+
+def known_item(svc: dict) -> dict | None:
+    """The discovery catalog entry this service corresponds to (by name or unit)."""
+    name = (svc.get("name") or "").lower()
+    for item in CATALOG:
+        if item["name"].lower() == name or (svc.get("unit") and unit_matches(svc["unit"], item["units"])):
+            return item
+    return None
+
+
 async def unit_active(unit: str) -> str:
     if not unit or not all(ch.isalnum() or ch in "@._-" for ch in unit):
         return "unknown"
@@ -98,8 +202,8 @@ class ServicesPlugin(Plugin):
     interval = 60
     name = {"en": "Services", "nl": "Diensten"}
     description = {
-        "en": "Status of the AI services on this machine, what they are used for and which models they use. Admins can start, stop and restart them (protected services excluded).",
-        "nl": "Status van de AI-diensten op deze machine, waarvoor ze dienen en welke modellen ze gebruiken. Beheerders kunnen ze starten, stoppen en herstarten (beschermde diensten niet).",
+        "en": "AI services on this machine: status, what they are for, who uses them. Start, stop, restart (not protected ones).",
+        "nl": "AI-diensten op deze machine: status, waarvoor, wie ze gebruikt. Starten, stoppen, herstarten (niet beschermde).",
     }
     settings_schema = [
         {
@@ -109,6 +213,15 @@ class ServicesPlugin(Plugin):
             "label": {
                 "en": "Protected services: never started/stopped from here (matched against name or unit)",
                 "nl": "Beschermde diensten: nooit van hieruit starten/stoppen (vergeleken met naam of unit)",
+            },
+        },
+        {
+            "key": "auto_tidy",
+            "type": "bool",
+            "default": True,
+            "label": {
+                "en": "Keep the list up to date automatically (add new services, remove gone or wrong ones)",
+                "nl": "Lijst automatisch bijhouden (nieuwe diensten toevoegen, verdwenen of foute weghalen)",
             },
         },
         {
@@ -144,6 +257,7 @@ class ServicesPlugin(Plugin):
             "uptime": "Up (24h)",
             "models": "Models",
             "purpose": "Used for",
+            "used_by": "Used by",
             "edit": "Edit",
             "save": "Save",
             "forget": "Remove from list",
@@ -173,6 +287,7 @@ class ServicesPlugin(Plugin):
             "uptime": "Online (24u)",
             "models": "Modellen",
             "purpose": "Waarvoor",
+            "used_by": "Gebruikt door",
             "edit": "Bewerken",
             "save": "Opslaan",
             "forget": "Uit lijst",
@@ -201,7 +316,115 @@ class ServicesPlugin(Plugin):
         out["up"] = (out["http"] is None or 200 <= (out["http"] or 0) < 500) and out["unit"] in (None, "active")
         return out
 
+    async def tidy(self, c: Context) -> list[str]:
+        """Keep the list correct without the admin having to:
+        * drop services whose systemd unit no longer exists (e.g. removed apps),
+        * drop entries that discovery labelled by port number only but that do not answer like that product,
+        * add newly found AI services automatically (known products and AI-looking systemd units),
+        * remember the unit's own description and its port, and name client IPs by reverse DNS.
+        Anything the admin removed from the list ("dismissed") is never added again."""
+        stored = c.db.get_setting("plugin.services", {}) or {}
+        current = [s for s in stored.get("services") or [] if isinstance(s, dict)]
+        dismissed = set(stored.get("dismissed") or [])
+        before = json.dumps(current, sort_keys=True)
+        changes: list[str] = []
+        keep = []
+        for svc in current:
+            unit = svc.get("unit") or ""
+            if unit and not svc.get("catalog") and await unit_loadstate(unit) == "not-found":
+                if not svc.get("url"):
+                    changes.append(f"removed {svc.get('name')} (unit {unit} no longer exists)")
+                    continue
+                svc["unit"] = ""
+                changes.append(f"{svc.get('name')}: unit {unit} no longer exists")
+            item = next((i for i in CATALOG if i["name"].lower() == (svc.get("name") or "").lower()), None)
+            if item and svc.get("unit") and item["units"] and not unit_matches(svc["unit"], item["units"]):
+                changes.append(f"{svc.get('name')}: unit {svc['unit']} did not belong to it")
+                svc["unit"] = ""
+            local_url = f"http://127.0.0.1:{item['port']}/" if item and item["port"] else None
+            if local_url and not svc.get("unit") and not svc.get("catalog") and (svc.get("url") or "").startswith(local_url[:-1]):
+                if not (await probe_known(c, {item["port"]})).get(item["port"], False):
+                    changes.append(f"removed {svc.get('name')} (port {item['port']} does not answer like it)")
+                    continue
+                svc["url"] = f"http://127.0.0.1:{item['port']}{item['path']}"
+            nm = svc.get("name") or ""
+            alias = client_aliases(c).get(nm) if IP_RE.match(nm) else None
+            if alias:
+                svc["client"] = svc.get("client") or nm
+                svc["name"] = f"{alias} ({nm})"
+            elif IP_RE.match(nm):
+                host = await host_name(nm)
+                if host:
+                    svc["client"] = svc.get("client") or nm
+                    svc["name"] = f"{host} ({nm})"
+            keep.append(svc)
+
+        # Auto-add what discovery recognises with confidence.
+        have_units = {s.get("unit") for s in keep if s.get("unit")}
+        have_names = {(s.get("name") or "").lower() for s in keep}
+        have_clients = {s.get("client") for s in keep if s.get("client")}
+        ports = listening_ports()
+        found = suggest(ports, await running_units(), [], [], c.settings.port, await probe_known(c, ports))
+        for f in found:
+            if f.get("unknown") or f.get("remote") or "GPU" in f["source"]:
+                continue
+            if f["name"].lower() in have_names or (f["unit"] and f["unit"] in have_units):
+                continue
+            if f["name"] in dismissed or (f["unit"] and f["unit"] in dismissed) or f["unit"] == "lokale-ai-helper.service":
+                continue
+            keep.append({"name": f["name"], "url": f["url"], "unit": f["unit"], "client": f["client"] or f["name"]})
+            have_names.add(f["name"].lower())
+            changes.append(f"added {f['name']}")
+        for row in c.db.all("SELECT DISTINCT client FROM requests WHERE ts>?", (time.time() - 7 * 86400,)):
+            cl = row["client"]
+            if cl and cl not in have_clients and cl not in dismissed and cl.lower() not in have_names:
+                keep.append({"name": cl, "url": "", "unit": "", "client": cl})
+                have_clients.add(cl)
+                changes.append(f"added client {cl}")
+
+        # Units: their own description and a health URL from the port in ExecStart.
+        for svc in keep:
+            unit = svc.get("unit")
+            if not unit or svc.get("catalog"):
+                continue
+            info = await unit_info(unit)
+            if info.get("Description") and not svc.get("unit_description"):
+                svc["unit_description"] = info["Description"]
+            if not svc.get("url"):
+                port = exec_port(info.get("ExecStart", ""))
+                if port:
+                    url = await first_ok(c, port)
+                    if url:
+                        svc["url"] = url
+                        changes.append(f"{svc.get('name')}: health {url}")
+
+        if json.dumps(keep, sort_keys=True) != before:
+            stored["services"] = keep
+            c.db.set_setting("plugin.services", stored)
+            if changes:
+                c.db.audit("system", "services_tidy", {"changes": changes[:20]})
+        return changes
+
+    async def ollama_users(self, c: Context, services: list[dict]) -> list[str]:
+        """Who used Ollama in the last 7 days, with readable names (service name, else reverse DNS)."""
+        rows = c.db.all(
+            "SELECT client, COUNT(*) AS n FROM requests WHERE ts>? GROUP BY client ORDER BY n DESC", (time.time() - 7 * 86400,)
+        )
+        by_client = {(s.get("client") or s.get("name")): s.get("name") for s in services}
+        by_client |= client_aliases(c)
+        out = []
+        for row in rows[:12]:
+            cl = row["client"] or "?"
+            label = by_client.get(cl) or cl
+            if label == cl and IP_RE.match(cl):
+                host = await host_name(cl)
+                label = f"{host} ({cl})" if host else ("this machine" if cl in ("127.0.0.1", "::1") else cl)
+            out.append(label)
+        return out
+
     async def collect(self, c: Context) -> None:
+        if self.config(c).get("auto_tidy", True):
+            await self.tidy(c)
         services = self.config(c).get("services") or []
         results = await asyncio.gather(*(self.check(c, s) for s in services if isinstance(s, dict)))
         if results:
@@ -227,7 +450,12 @@ class ServicesPlugin(Plugin):
                 res["protected"] = is_protected(svc, self.config(c).get("protected") or [])
                 res["manageable"] = bool(svc.get("unit") or svc.get("catalog")) and not res["protected"]
                 res["catalog"] = svc.get("catalog")
-                res["purpose"] = svc.get("purpose") or ""
+                res["purpose"] = svc.get("purpose") or auto_purpose(svc)
+                res["used_by_manual"] = svc.get("used_by") or ""
+                res["used_by"] = [u for u in (svc.get("used_by") or "").split(",") if u.strip()]
+                k = known_item(svc)
+                if k and k["key"] == "ollama":
+                    res["used_by"] += await self.ollama_users(c, services)
                 res["client"] = svc.get("client") or ""
                 res["models"] = [m for m in (cnt["models"] or "").split(",") if m]
             return {"services": results}
@@ -308,7 +536,14 @@ class ServicesPlugin(Plugin):
             new = body.new_name.strip() or body.name
             if new != body.name and any((s.get("name") or "").lower() == new.lower() for s in current):
                 raise HTTPException(409, "name_taken")
-            svc.update(name=new, purpose=body.purpose.strip(), client=body.client.strip() or svc.get("client") or new)
+            ip = svc.get("client") or svc.get("name") or ""
+            if IP_RE.match(ip) and new != body.name and not IP_RE.match(new):
+                label = re.sub(r"\s*\([^)]*\)\s*$", "", new).strip() or new
+                ustored = c.db.get_setting("plugin.usage", {}) or {}
+                ustored["clients"] = {**(ustored.get("clients") or {}), ip: label}
+                c.db.set_setting("plugin.usage", ustored)
+            svc.update(name=new, purpose=body.purpose.strip(), used_by=body.used_by.strip(),
+                       client=body.client.strip() or svc.get("client") or new)  # fmt: skip
             stored["services"] = current
             c.db.set_setting("plugin.services", stored)
             c.db.audit(user.username, "service_edited", {"name": body.name, "new_name": new})
@@ -325,6 +560,9 @@ class ServicesPlugin(Plugin):
             if svc.get("catalog"):
                 raise HTTPException(400, "use_catalog_remove")
             stored["services"] = [s for s in current if s is not svc]
+            dismissed = set(stored.get("dismissed") or [])
+            dismissed |= {x for x in (svc.get("name"), svc.get("unit"), svc.get("client")) if x}
+            stored["dismissed"] = sorted(dismissed)
             c.db.set_setting("plugin.services", stored)
             c.db.audit(user.username, "service_forgotten", {"name": body.name})
             return {"ok": True}

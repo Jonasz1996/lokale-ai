@@ -250,7 +250,7 @@ def test_detect_suggest_and_add(admin, monkeypatch):
     )
     found = admin.get("/api/p/services/detect").json()["found"]
     names = [f["name"] for f in found]
-    assert "Ollama" in names and "AI worker (Gradio)" in names and "AI-verslag" in names
+    assert "Ollama" in names and "ModLab AI worker" in names and "AI-verslag" in names
     assert "jarvis" in names and "Port 9999" in names and "Media" in names
     assert not any("cron" in n for n in names) and "Port 8095" not in names and "Port 22" not in names
     ol = next(f for f in found if f["name"] == "Ollama")
@@ -287,3 +287,66 @@ def test_services_edit_and_forget(admin):
     assert admin.post("/api/p/services/edit", json={"name": "A"}).status_code == 404
     assert admin.post("/api/p/services/forget", json={"name": "ModLab"}).status_code == 200
     assert admin.get("/api/p/services/status").json()["services"] == []
+
+
+def test_services_tidy(admin, monkeypatch):
+    from lokaleai.plugins import services
+
+    async def loadstate(unit):
+        return "not-found" if "jarvis" in unit else "loaded"
+
+    async def units():
+        return ["ollama.service", "llm-api.service", "aiverslag-web.service"]
+
+    async def probes(c, ports):
+        return {p: p in (11434, 7860) for p in ports}
+
+    async def info(unit):
+        return {
+            "llm-api.service": {
+                "Description": "LLM FastAPI Service",
+                "ExecStart": "{ path=/x ; argv[]=uvicorn main:app --port 8000 }",
+            }
+        }.get(unit, {})
+
+    async def first_ok(c, port):
+        return f"http://127.0.0.1:{port}/docs" if port == 8000 else ""
+
+    monkeypatch.setattr(services, "unit_loadstate", loadstate)
+    monkeypatch.setattr(services, "running_units", units)
+    monkeypatch.setattr(services, "listening_ports", lambda: {11434, 8000, 7860})
+    monkeypatch.setattr(services, "probe_known", probes)
+    monkeypatch.setattr(services, "unit_info", info)
+    monkeypatch.setattr(services, "first_ok", first_ok)
+    admin.post(
+        "/api/plugins/services/config",
+        json={
+            "services": [
+                {"name": "Ollama", "url": "http://127.0.0.1:11434/api/version", "unit": "ollama.service"},
+                {"name": "vLLM / OpenAI-compatible", "url": "http://127.0.0.1:8000/v1/models"},
+                {"name": "llama.cpp server", "url": "http://127.0.0.1:8080/health", "unit": "ollama.service"},
+                {"name": "openjarvis", "url": "", "unit": "openjarvis.service"},
+                {"name": "127.0.0.1", "url": "", "client": "127.0.0.1"},
+            ]
+        },
+    )
+    admin.ctx.db.execute(
+        "INSERT INTO requests(ts,client,source,endpoint) VALUES(?,?,?,?)", (time.time(), "192.168.1.30", "log", "/api/chat")
+    )
+    p = admin.ctx.plugins.plugins["services"]
+    run(admin, p.tidy, admin.ctx)
+    s = {x["name"]: x for x in admin.get("/api/p/services/status").json()["services"]}
+    assert "openjarvis" not in s and "vLLM / OpenAI-compatible" not in s and "llama.cpp server" not in s
+    assert "llm-api" in s and s["llm-api"]["purpose"] == "LLM FastAPI Service"
+    assert "ModLab AI worker" in s and s["ModLab AI worker"]["purpose"]["nl"]
+    assert "AI-verslag" in s and "192.168.1.30" in s
+    assert s["127.0.0.1"]["purpose"]["nl"].startswith("Apps op deze machine")
+    assert "192.168.1.30" in s["Ollama"]["used_by"]
+    cfg = next(x for x in admin.get("/api/plugins").json()["plugins"] if x["id"] == "services")["config"]
+    assert next(x for x in cfg["services"] if x["name"] == "llm-api")["url"].endswith(":8000/docs")
+    # Removed by hand stays removed.
+    assert admin.post("/api/p/services/forget", json={"name": "llm-api"}).status_code == 200
+    run(admin, p.tidy, admin.ctx)
+    assert "llm-api" not in {x["name"] for x in admin.get("/api/p/services/status").json()["services"]}
+    assert services.exec_port("/usr/bin/gunicorn --bind 0.0.0.0:8088 app") == 8088
+    assert services.exec_port("python main.py") is None

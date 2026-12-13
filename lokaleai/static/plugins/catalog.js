@@ -6,7 +6,11 @@ async function draw(root, c) {
   const field = (v, val, installed) => v.secret
     ? `<label>${c.esc(L(v.label))}</label><input type="password" autocomplete="new-password" name="${c.esc(v.key)}" placeholder="${c.esc(installed && val ? c.t('secret_set') : c.t('secret_empty'))}">`
     : `<label>${c.esc(L(v.label))}</label><input name="${c.esc(v.key)}" value="${c.esc(val ?? '')}">`;
-  let html = d.helper ? '' : `<div class="card"><span class="dot warn"></span>${c.esc(c.t('helper_missing'))}</div>`;
+  const pl = (await c.rawApi('/api/plugins')).plugins;
+  let html = `<h2>${c.esc(c.t('builtin'))}</h2><div class="grid">${pl.map((p) => `<div class="card"><div class="row"><strong>${c.esc(L(p.name))}</strong> <span class="chip">${c.esc(p.version)}</span><span class="spacer"></span>${c.isAdmin && p.id !== 'catalog' ? `<label class="row"><input type="checkbox" data-pl="${c.esc(p.id)}" ${p.enabled ? 'checked' : ''}> ${c.esc(c.t('on'))}</label>` : ''}</div><p class="muted">${c.esc(L(p.description))}</p></div>`).join('')}</div>`;
+  if (c.isAdmin) html += `<p class="muted"><a href="#/admin">${c.esc(c.t('settings_in_admin'))}</a></p>`;
+  html += `<h2>${c.esc(c.t('available'))}</h2>`;
+  html += d.helper ? '' : `<div class="card"><span class="dot warn"></span>${c.esc(c.t('helper_missing'))}</div>`;
   html += '<div class="grid">';
   d.items.forEach((m, i) => {
     const job = m.job;
@@ -29,6 +33,9 @@ async function draw(root, c) {
     html += '</div>';
   });
   root.innerHTML = html + '</div>';
+  root.querySelectorAll('[data-pl]').forEach((cb) => (cb.onchange = async () => {
+    try { await c.rawApi(`/api/plugins/${cb.dataset.pl}/enabled`, { body: { enabled: cb.checked } }); location.reload(); } catch (err) { c.toast(c.errText(err)); }
+  }));
   root.querySelectorAll('form[data-f]').forEach((f) => (f.onsubmit = async (e) => {
     e.preventDefault();
     const m = d.items[+f.dataset.f];

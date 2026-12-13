@@ -19,15 +19,7 @@ CATALOG: list[dict] = [
         "port": 11434,
         "path": "/api/version",
         "units": ["ollama"],
-        "purpose": "Runs the local language models for all apps",
-    },
-    {
-        "key": "gradio",
-        "name": "AI worker (Gradio)",
-        "port": 7860,
-        "path": "/",
-        "units": [],
-        "purpose": "GPU worker (upscaling / audio)",
+        "purpose": {"en": "Runs the local language models for all apps", "nl": "Draait de lokale taalmodellen voor alle apps"},
     },
     {
         "key": "comfyui",
@@ -35,7 +27,7 @@ CATALOG: list[dict] = [
         "port": 8188,
         "path": "/system_stats",
         "units": ["comfyui", "comfy"],
-        "purpose": "Image generation",
+        "purpose": {"en": "Image generation", "nl": "Afbeeldingen genereren"},
     },
     {
         "key": "a1111",
@@ -43,7 +35,7 @@ CATALOG: list[dict] = [
         "port": 7861,
         "path": "/",
         "units": ["stable-diffusion"],
-        "purpose": "Image generation",
+        "purpose": {"en": "Image generation", "nl": "Afbeeldingen genereren"},
     },
     {
         "key": "openwebui",
@@ -51,7 +43,7 @@ CATALOG: list[dict] = [
         "port": 3000,
         "path": "/health",
         "units": ["open-webui"],
-        "purpose": "Chat interface for the local models",
+        "purpose": {"en": "Chat interface for the local models", "nl": "Chatinterface voor de lokale modellen"},
     },
     {
         "key": "vllm",
@@ -59,7 +51,7 @@ CATALOG: list[dict] = [
         "port": 8000,
         "path": "/v1/models",
         "units": ["vllm"],
-        "purpose": "OpenAI-compatible model server",
+        "purpose": {"en": "OpenAI-compatible model server", "nl": "OpenAI-compatibele modelserver"},
     },
     {
         "key": "llamacpp",
@@ -67,29 +59,50 @@ CATALOG: list[dict] = [
         "port": 8080,
         "path": "/health",
         "units": ["llama-server", "llamacpp"],
-        "purpose": "Model server (GGUF)",
+        "purpose": {"en": "Model server (GGUF)", "nl": "Modelserver (GGUF)"},
     },
-    {"key": "whisper", "name": "Whisper", "port": 9000, "path": "/docs", "units": ["whisper"], "purpose": "Speech to text"},
+    {
+        "key": "whisper",
+        "name": "Whisper",
+        "port": 9000,
+        "path": "/docs",
+        "units": ["whisper"],
+        "purpose": {"en": "Speech to text", "nl": "Spraak naar tekst"},
+    },
     {
         "key": "pentest",
         "name": "Pentest orchestrator",
         "port": 8090,
         "path": "/",
         "units": ["orchestrator"],
-        "purpose": "Pentest scheduler and dashboard (uses Ollama for analysis)",
+        "purpose": {
+            "en": "Pentest scheduler and dashboard (uses Ollama for analysis)",
+            "nl": "Pentest-planner en dashboard (gebruikt Ollama voor analyse)",
+        },
     },
-    {"key": "aiverslag", "name": "AI-verslag", "port": None, "path": "/", "units": ["aiverslag"], "purpose": "Daily AI reports"},
+    {
+        "key": "aiverslag",
+        "name": "AI-verslag",
+        "port": None,
+        "path": "/",
+        "units": ["aiverslag"],
+        "purpose": {"en": "Daily AI reports", "nl": "Dagelijkse AI-verslagen"},
+    },
     {
         "key": "modlab",
         "name": "ModLab AI worker",
-        "port": None,
-        "path": "/",
+        "port": 7860,
+        "path": "/health",
         "units": ["modlab"],
-        "purpose": "ModLab (game modding) AI tasks",
+        "purpose": {"en": "ModLab (game modding) AI tasks", "nl": "AI-taken voor ModLab (game modding)"},
     },
 ]
+LOCAL_CLIENT = {
+    "en": "Apps on this machine that call Ollama directly",
+    "nl": "Apps op deze machine die Ollama rechtstreeks aanroepen",
+}
 AI_UNIT_RE = re.compile(
-    r"ollama|aiverslag|whisper|comfy|webui|vllm|llama|esrgan|upscal|modlab|orchestrator|jarvis|tts|stt|ai[-_]", re.I
+    r"ollama|aiverslag|whisper|wispr|comfy|webui|vllm|llama|llm|esrgan|upscal|modlab|orchestrator|jarvis|tts|stt|ai[-_]", re.I
 )
 SKIP_PORTS = {22, 25, 53, 111, 123, 631, 4222, 10050}
 
@@ -167,5 +180,5 @@ def suggest(
     for cl in clients:
         local = cl in ("127.0.0.1", "::1", "localhost")
         out.append({"name": cl, "url": "", "unit": "", "client": cl, "source": ["Ollama client"], "remote": not local,
-                    "purpose": "Apps on this machine that call Ollama directly" if local else ""})  # fmt: skip
+                    "purpose": LOCAL_CLIENT if local else ""})  # fmt: skip
     return out
