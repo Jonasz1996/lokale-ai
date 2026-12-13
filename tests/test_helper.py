@@ -54,7 +54,8 @@ def calls(log: Path) -> list[str]:
 def test_catalog_manifests_valid():
     cat = load_catalog()
     assert {"open-webui", "whisper-asr", "wyoming-whisper", "wyoming-piper"} <= set(cat)
-    assert {"ollama", "llm-api", "modlab-ai-worker", "aiverslag", "pentest-orchestrator"} <= set(cat)
+    assert "llm-api" not in cat
+    assert {"ollama", "modlab-ai-worker", "aiverslag", "pentest-orchestrator"} <= set(cat)
     for cid, m in cat.items():
         assert m["id"] == cid and m["name"]["nl"] and m["name"]["en"] and m["description"]["nl"]
         keys = {v["key"] for v in m["env"]}

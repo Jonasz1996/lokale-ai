@@ -356,6 +356,9 @@ class ServicesPlugin(Plugin):
         changes: list[str] = []
         keep = []
         for svc in current:
+            if not (svc.get("url") or svc.get("unit") or svc.get("catalog")):
+                changes.append(f"removed {svc.get('name')} (an Ollama client, shown under Usage)")
+                continue
             unit = svc.get("unit") or ""
             if unit and not svc.get("catalog") and await unit_loadstate(unit) == "not-found":
                 if not svc.get("url"):
@@ -396,7 +399,6 @@ class ServicesPlugin(Plugin):
         # Auto-add what discovery recognises with confidence.
         have_units = {s.get("unit") for s in keep if s.get("unit")}
         have_names = {(s.get("name") or "").lower() for s in keep}
-        have_clients = {s.get("client") for s in keep if s.get("client")}
         ports = listening_ports()
         found = suggest(ports, await running_units(), [], [], c.settings.port, await probe_known(c, ports))
         for f in found:
@@ -409,13 +411,6 @@ class ServicesPlugin(Plugin):
             keep.append({"name": f["name"], "url": f["url"], "unit": f["unit"], "client": f["client"] or f["name"]})
             have_names.add(f["name"].lower())
             changes.append(f"added {f['name']}")
-        for row in c.db.all("SELECT DISTINCT client FROM requests WHERE ts>?", (time.time() - 7 * 86400,)):
-            cl = row["client"]
-            if cl and cl not in have_clients and cl not in dismissed and cl.lower() not in have_names:
-                keep.append({"name": cl, "url": "", "unit": "", "client": cl})
-                have_clients.add(cl)
-                changes.append(f"added client {cl}")
-
         # Units: their own description and a health URL from the port in ExecStart.
         for svc in keep:
             unit = svc.get("unit")
@@ -476,10 +471,16 @@ class ServicesPlugin(Plugin):
                 row = c.db.one("SELECT AVG(value) AS a FROM samples WHERE series=? AND ts>?", (f"svc.{res['name']}", since))
                 res["uptime"] = None if row["a"] is None else round(row["a"] * 100, 1)
                 client = svc.get("client") or svc.get("name")
-                cnt = c.db.one(
-                    "SELECT COUNT(*) AS n, GROUP_CONCAT(DISTINCT model) AS models FROM requests WHERE client=? AND ts>?",
-                    (client, since),
-                )
+                k0 = known_item(svc)
+                if k0 and k0["key"] == "ollama":  # Ollama serves every client
+                    cnt = c.db.one(
+                        "SELECT COUNT(*) AS n, GROUP_CONCAT(DISTINCT model) AS models FROM requests WHERE ts>?", (since,)
+                    )
+                else:
+                    cnt = c.db.one(
+                        "SELECT COUNT(*) AS n, GROUP_CONCAT(DISTINCT model) AS models FROM requests WHERE client=? AND ts>?",
+                        (client, since),
+                    )
                 res["requests_24h"] = cnt["n"]
                 res["protected"] = is_protected(svc, self.config(c).get("protected") or [])
                 res["manageable"] = bool(svc.get("unit") or svc.get("catalog") or adopt_stack(svc)) and not res["protected"]

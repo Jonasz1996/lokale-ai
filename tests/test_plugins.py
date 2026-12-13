@@ -251,7 +251,7 @@ def test_detect_suggest_and_add(admin, monkeypatch):
     found = admin.get("/api/p/services/detect").json()["found"]
     names = [f["name"] for f in found]
     assert "Ollama" in names and "ModLab AI worker" in names and "AI-verslag" in names
-    assert "jarvis" in names and "Port 9999" in names and "Media" in names
+    assert "jarvis" in names and "Port 9999" in names and "Media" not in names  # clients live under Usage
     assert not any("cron" in n for n in names) and "Port 8095" not in names and "Port 22" not in names
     ol = next(f for f in found if f["name"] == "Ollama")
     assert ol["url"].endswith(":11434/api/version") and ol["unit"] == "ollama.service"
@@ -275,8 +275,7 @@ def test_detect_unit_matching_and_probes():
     found = suggest({8000}, ["ollama.service"], [], ["127.0.0.1", "192.168.1.5"], 8095, probes={8000: False})
     names = [f["name"] for f in found]
     assert "vLLM / OpenAI-compatible" not in names and "Port 8000" in names and "llama.cpp server" not in names
-    local = next(f for f in found if f["name"] == "127.0.0.1")
-    assert not local["remote"] and local["purpose"]
+    assert "127.0.0.1" not in names and "192.168.1.5" not in names
 
 
 def test_services_edit_and_forget(admin):
@@ -342,8 +341,9 @@ def test_services_tidy(admin, monkeypatch):
     assert "openjarvis" not in s and "vLLM / OpenAI-compatible" not in s and "llama.cpp server" not in s
     assert "llm-api" in s and s["llm-api"]["purpose"] == "LLM FastAPI Service"
     assert "ModLab AI worker" in s and s["ModLab AI worker"]["purpose"]["nl"]
-    assert "AI-verslag" in s and "192.168.1.30" in s
-    assert s["127.0.0.1"]["purpose"]["nl"].startswith("Apps op deze machine")
+    assert "AI-verslag" in s
+    assert "192.168.1.30" not in s and "127.0.0.1" not in s  # clients are not services
+    assert s["Ollama"]["requests_24h"] == 1
     assert "192.168.1.30" in s["Ollama"]["used_by"]
     cfg = next(x for x in admin.get("/api/plugins").json()["plugins"] if x["id"] == "services")["config"]
     assert next(x for x in cfg["services"] if x["name"] == "llm-api")["url"].endswith(":8000/docs")

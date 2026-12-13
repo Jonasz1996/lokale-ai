@@ -85,6 +85,14 @@ def describe_pid(pid: int, labels: dict[str, str]) -> str:
     return cmd[:80]
 
 
+async def ollama_has_models(c) -> bool:
+    try:
+        res = await c.http.get(f"{c.settings.ollama_url}/api/ps", timeout=3)
+        return bool(res.json().get("models"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def current_slot(slots: list[dict], minute: int) -> dict | None:
     for s in slots or []:
         try:
@@ -171,13 +179,18 @@ class GpuPlugin(Plugin):
                 if len(p) < 4 or not p[1].isdigit():
                     continue
                 pid = int(p[1])
+                name = p[2].rsplit("/", 1)[-1]
+                owner = describe_pid(pid, cfg.get("process_labels") or {})
+                if not owner and name.startswith("["):
+                    # nvidia-smi sees the host PID (other PID namespace, e.g. in an LXC): /proc has nothing for it.
+                    owner = "ollama?" if await ollama_has_models(c) else ""
                 procs.append(
                     {
                         "gpu": by_uuid.get(p[0]),
                         "pid": pid,
-                        "name": p[2].rsplit("/", 1)[-1],
+                        "name": name if not name.startswith("[") else None,
                         "mem": _num(p[3]),
-                        "owner": describe_pid(pid, cfg.get("process_labels") or {}),
+                        "owner": owner,
                     }
                 )
         except Exception:  # noqa: BLE001
