@@ -68,3 +68,52 @@ def test_rate_limit(client):
     client.post("/api/auth/logout")
     codes = [client.post("/api/auth/login", json={"username": "rl", "password": "x"}).status_code for _ in range(10)]
     assert codes[-1] == 429
+
+
+def test_oidc_link_and_login(client, settings, monkeypatch):
+    """Full OIDC flow against a mocked IdP: link from a local account, then SSO login; unknown sub is refused."""
+    import httpx
+
+    c = client.ctx
+    c.settings.oidc_issuer = "https://idp.example/app/"
+    c.settings.oidc_client_id = "lokale-ai"
+    c.settings.oidc_client_secret = ""
+    seen = {}
+    sub = {"v": "user-123"}
+
+    def handler(req: httpx.Request):
+        if req.url.path.endswith("openid-configuration"):
+            return httpx.Response(
+                200,
+                json={
+                    "authorization_endpoint": "https://idp.example/authorize",
+                    "token_endpoint": "https://idp.example/token",
+                    "userinfo_endpoint": "https://idp.example/userinfo",
+                },
+            )
+        if req.url.path == "/token":
+            seen["form"] = req.content.decode()
+            return httpx.Response(200, json={"access_token": "at"})
+        if req.url.path == "/userinfo":
+            return httpx.Response(200, json={"sub": sub["v"]})
+        return httpx.Response(404)
+
+    c.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    client.post("/api/auth/setup", json={"username": "admin", "password": "long enough pw"})
+    r = client.get("/api/auth/oidc/start?link=1", follow_redirects=False)
+    state = r.headers["location"].split("state=")[1].split("&")[0]
+    r = client.get(f"/api/auth/oidc/callback?code=x&state={state}", follow_redirects=False)
+    assert r.headers["location"].startswith("/#/account")
+    assert "client_secret" not in seen["form"] and "code_verifier" in seen["form"]
+    client.post("/api/auth/logout")
+    r = client.get("/api/auth/oidc/start", follow_redirects=False)
+    state = r.headers["location"].split("state=")[1].split("&")[0]
+    r = client.get(f"/api/auth/oidc/callback?code=x&state={state}", follow_redirects=False)
+    assert r.headers["location"] == "/#/"
+    assert client.get("/api/plugins").status_code == 200
+    client.post("/api/auth/logout")
+    sub["v"] = "someone-else"
+    r = client.get("/api/auth/oidc/start", follow_redirects=False)
+    state = r.headers["location"].split("state=")[1].split("&")[0]
+    r = client.get(f"/api/auth/oidc/callback?code=x&state={state}", follow_redirects=False)
+    assert "oidc_not_linked" in r.headers["location"]

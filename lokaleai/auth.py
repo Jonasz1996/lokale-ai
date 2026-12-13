@@ -224,18 +224,16 @@ async def oidc_callback(request: Request, code: str = "", state: str = "", c: Co
     if not pend or not code:
         return RedirectResponse("/#/login?error=oidc_state")
     meta = await _oidc_meta(c)
-    tok = await c.http.post(
-        meta["token_endpoint"],
-        data={
-            "grant_type": "authorization_code",
-            "code": code,
-            "redirect_uri": _redirect_uri(request, c),
-            "client_id": c.settings.oidc_client_id,
-            "client_secret": c.settings.oidc_client_secret,
-            "code_verifier": pend["verifier"],
-        },
-        timeout=10,
-    )
+    form = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": _redirect_uri(request, c),
+        "client_id": c.settings.oidc_client_id,
+        "code_verifier": pend["verifier"],
+    }
+    if c.settings.oidc_client_secret:  # confidential client; public clients rely on PKCE alone
+        form["client_secret"] = c.settings.oidc_client_secret
+    tok = await c.http.post(meta["token_endpoint"], data=form, timeout=10)
     if tok.status_code != 200:
         return RedirectResponse("/#/login?error=oidc_token")
     info = await c.http.get(
