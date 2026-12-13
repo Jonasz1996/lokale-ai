@@ -13,17 +13,80 @@ from pathlib import Path
 
 # Known AI services, matched on port and/or unit name. Generic names only.
 CATALOG: list[dict] = [
-    {"key": "ollama", "name": "Ollama", "port": 11434, "path": "/api/version", "units": ["ollama"]},
-    {"key": "gradio", "name": "AI worker (Gradio / Real-ESRGAN)", "port": 7860, "path": "/", "units": []},
-    {"key": "comfyui", "name": "ComfyUI", "port": 8188, "path": "/", "units": ["comfy"]},
-    {"key": "a1111", "name": "Stable Diffusion WebUI", "port": 7861, "path": "/", "units": ["webui", "stable-diffusion"]},
-    {"key": "openwebui", "name": "Open WebUI", "port": 3000, "path": "/health", "units": ["open-webui"]},
-    {"key": "vllm", "name": "vLLM / OpenAI-compatible", "port": 8000, "path": "/v1/models", "units": ["vllm"]},
-    {"key": "llamacpp", "name": "llama.cpp server", "port": 8080, "path": "/health", "units": ["llama"]},
-    {"key": "whisper", "name": "Whisper", "port": 9000, "path": "/", "units": ["whisper", "ondertitel"]},
-    {"key": "pentest", "name": "Pentest orchestrator", "port": 8090, "path": "/", "units": ["orchestrator"]},
-    {"key": "aiverslag", "name": "AI-verslag", "port": None, "path": "/", "units": ["aiverslag"]},
-    {"key": "modlab", "name": "ModLab AI worker", "port": None, "path": "/", "units": ["modlab"]},
+    {
+        "key": "ollama",
+        "name": "Ollama",
+        "port": 11434,
+        "path": "/api/version",
+        "units": ["ollama"],
+        "purpose": "Runs the local language models for all apps",
+    },
+    {
+        "key": "gradio",
+        "name": "AI worker (Gradio)",
+        "port": 7860,
+        "path": "/",
+        "units": [],
+        "purpose": "GPU worker (upscaling / audio)",
+    },
+    {
+        "key": "comfyui",
+        "name": "ComfyUI",
+        "port": 8188,
+        "path": "/system_stats",
+        "units": ["comfyui", "comfy"],
+        "purpose": "Image generation",
+    },
+    {
+        "key": "a1111",
+        "name": "Stable Diffusion WebUI",
+        "port": 7861,
+        "path": "/",
+        "units": ["stable-diffusion"],
+        "purpose": "Image generation",
+    },
+    {
+        "key": "openwebui",
+        "name": "Open WebUI",
+        "port": 3000,
+        "path": "/health",
+        "units": ["open-webui"],
+        "purpose": "Chat interface for the local models",
+    },
+    {
+        "key": "vllm",
+        "name": "vLLM / OpenAI-compatible",
+        "port": 8000,
+        "path": "/v1/models",
+        "units": ["vllm"],
+        "purpose": "OpenAI-compatible model server",
+    },
+    {
+        "key": "llamacpp",
+        "name": "llama.cpp server",
+        "port": 8080,
+        "path": "/health",
+        "units": ["llama-server", "llamacpp"],
+        "purpose": "Model server (GGUF)",
+    },
+    {"key": "whisper", "name": "Whisper", "port": 9000, "path": "/docs", "units": ["whisper"], "purpose": "Speech to text"},
+    {
+        "key": "pentest",
+        "name": "Pentest orchestrator",
+        "port": 8090,
+        "path": "/",
+        "units": ["orchestrator"],
+        "purpose": "Pentest scheduler and dashboard (uses Ollama for analysis)",
+    },
+    {"key": "aiverslag", "name": "AI-verslag", "port": None, "path": "/", "units": ["aiverslag"], "purpose": "Daily AI reports"},
+    {
+        "key": "modlab",
+        "name": "ModLab AI worker",
+        "port": None,
+        "path": "/",
+        "units": ["modlab"],
+        "purpose": "ModLab (game modding) AI tasks",
+    },
 ]
 AI_UNIT_RE = re.compile(
     r"ollama|aiverslag|whisper|comfy|webui|vllm|llama|esrgan|upscal|modlab|orchestrator|jarvis|tts|stt|ai[-_]", re.I
@@ -57,16 +120,31 @@ async def running_units() -> list[str]:
     return [ln.split()[0] for ln in out.decode(errors="replace").splitlines() if ln.strip()]
 
 
-def suggest(ports: set[int], units: list[str], gpu_owners: list[str], clients: list[str], own_port: int) -> list[dict]:
+def unit_matches(unit: str, keys: list[str]) -> bool:
+    """Keyword must start the unit name or follow a separator: "llama" must not match "ollama"."""
+    name = unit.lower().removesuffix(".service")
+    return any(re.search(rf"(^|[-_.@]){re.escape(k)}($|[-_.@])", name) or name.startswith(k) for k in keys)
+
+
+def suggest(
+    ports: set[int],
+    units: list[str],
+    gpu_owners: list[str],
+    clients: list[str],
+    own_port: int,
+    probes: dict[int, bool] | None = None,
+) -> list[dict]:
+    """probes: port -> True if the known health path answered 2xx. Without probes, a port hit is trusted."""
     out: list[dict] = []
     used_ports: set[int] = set()
     used_units: set[str] = set()
     for item in CATALOG:
-        unit = next((u for u in units if any(k in u.lower() for k in item["units"])), None)
-        port_hit = item["port"] in ports if item["port"] else False
+        unit = next((u for u in units if unit_matches(u, item["units"])), None)
+        port_hit = bool(item["port"]) and item["port"] in ports and (probes is None or probes.get(item["port"], False))
         if not unit and not port_hit:
             continue
-        svc = {"name": item["name"], "url": "", "unit": unit or "", "client": item["name"], "source": []}
+        svc = {"name": item["name"], "url": "", "unit": unit or "", "client": item["name"], "source": [],
+               "purpose": item.get("purpose", "")}  # fmt: skip
         if port_hit:
             svc["url"] = f"http://127.0.0.1:{item['port']}{item['path']}"
             svc["source"].append(f"port {item['port']}")
@@ -87,5 +165,7 @@ def suggest(ports: set[int], units: list[str], gpu_owners: list[str], clients: l
             out.append({"name": f"Port {p}", "url": f"http://127.0.0.1:{p}/", "unit": "", "client": "",
                         "source": [f"port {p}"], "unknown": True})  # fmt: skip
     for cl in clients:
-        out.append({"name": cl, "url": "", "unit": "", "client": cl, "source": ["Ollama client"], "remote": True})
+        local = cl in ("127.0.0.1", "::1", "localhost")
+        out.append({"name": cl, "url": "", "unit": "", "client": cl, "source": ["Ollama client"], "remote": not local,
+                    "purpose": "Apps on this machine that call Ollama directly" if local else ""})  # fmt: skip
     return out

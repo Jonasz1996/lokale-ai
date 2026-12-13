@@ -1,0 +1,62 @@
+// Catalog: install / remove extra AI services.
+async function draw(root, c) {
+  const d = await c.api('/list');
+  const L = (o) => (o && (o[c.lang] || o.en)) || '';
+  // Secrets are never sent back by the server: show whether one is set, and leave the field empty to keep it.
+  const field = (v, val, installed) => v.secret
+    ? `<label>${c.esc(L(v.label))}</label><input type="password" autocomplete="new-password" name="${c.esc(v.key)}" placeholder="${c.esc(installed && val ? c.t('secret_set') : c.t('secret_empty'))}">`
+    : `<label>${c.esc(L(v.label))}</label><input name="${c.esc(v.key)}" value="${c.esc(val ?? '')}">`;
+  let html = d.helper ? '' : `<div class="card"><span class="dot warn"></span>${c.esc(c.t('helper_missing'))}</div>`;
+  html += '<div class="grid">';
+  d.items.forEach((m, i) => {
+    const job = m.job;
+    const busy = job && job.status === 'running';
+    html += `<div class="card"><h2>${c.esc(L(m.name))}</h2><p class="muted">${c.esc(L(m.description))}</p>
+      <p><span class="chip">${c.esc(m.gpu ? c.t('gpu') : c.t('cpu'))}</span><span class="chip">${c.esc(c.t('size'))} ~${c.esc(m.size_gb)} GB</span><span class="chip mono">${c.esc(m.image)}</span></p>`;
+    if (m.installed) {
+      html += `<p><span class="dot ok"></span>${c.esc(c.t('installed'))} ${c.esc(c.fmt.time(m.installed.at))}${m.installed.env?.[m.port_var] ? ` · ${c.esc(c.t('port'))} ${c.esc(m.installed.env[m.port_var])}` : ''}</p>`;
+      if (c.isAdmin) {
+        const cur = m.installed.env || {};
+        html += `<details><summary>${c.esc(c.t('settings'))}</summary><form data-cfg="${i}">${(m.env || []).map((v) => field(v, cur[v.key], true)).join('')}<p><button class="primary">${c.esc(c.t('save_restart'))}</button></p></form></details>`;
+        html += `<label class="row"><input type="checkbox" data-purge="${i}"> ${c.esc(c.t('purge'))}</label><button class="danger" data-rm="${i}">${c.esc(c.t('remove'))}</button>`;
+      }
+    } else if (busy) {
+      html += `<p>${c.esc(c.t('busy'))}</p>`;
+    } else if (c.isAdmin) {
+      if (job && job.status === 'error') html += `<p class="err">${c.esc(job.error || 'error')}</p>`;
+      html += `<form data-f="${i}">${(m.env || []).map((v) => field(v, v.default, false)).join('')}<p><button class="primary" ${d.helper ? '' : 'disabled'}>${c.esc(c.t('install'))}</button></p></form>`;
+    }
+    html += '</div>';
+  });
+  root.innerHTML = html + '</div>';
+  root.querySelectorAll('form[data-f]').forEach((f) => (f.onsubmit = async (e) => {
+    e.preventDefault();
+    const m = d.items[+f.dataset.f];
+    const env = {}; (m.env || []).forEach((v) => (env[v.key] = f.elements[v.key].value.trim()));
+    f.querySelector('button').disabled = true;
+    try { await c.api('/install', { body: { id: m.id, env } }); draw(root, c); } catch (err) { c.toast(c.errText(err)); }
+  }));
+  root.querySelectorAll('form[data-cfg]').forEach((f) => (f.onsubmit = async (e) => {
+    e.preventDefault();
+    const m = d.items[+f.dataset.cfg];
+    const env = {};
+    (m.env || []).forEach((v) => { const val = f.elements[v.key].value.trim(); if (!(v.secret && !val)) env[v.key] = val; });
+    const btn = f.querySelector('button'); btn.disabled = true; btn.textContent = c.t('busy');
+    try { await c.api('/configure', { body: { id: m.id, env } }); c.toast(`${L(m.name)} ✓`); } catch (err) { c.toast(c.errText(err)); }
+    draw(root, c);
+  }));
+  root.querySelectorAll('[data-rm]').forEach((b) => (b.onclick = async () => {
+    const m = d.items[+b.dataset.rm];
+    if (!(await c.confirmTyped(c.t('remove_confirm'), m.id))) return;
+    const purge = root.querySelector(`[data-purge="${b.dataset.rm}"]`)?.checked || false;
+    try { await c.api('/remove', { body: { id: m.id, confirm: m.id, purge } }); draw(root, c); } catch (err) { c.toast(c.errText(err)); }
+  }));
+  return d.items.some((m) => m.job && m.job.status === 'running');
+}
+
+export default {
+  async render(root, c) {
+    await draw(root, c);
+    c.every(4000, async () => { if (root.querySelector('.card') && (await c.api('/list')).items.some((m) => m.job && m.job.status === 'running')) draw(root, c); else if ([...root.querySelectorAll('p')].some((p) => p.textContent === c.t('busy'))) draw(root, c); });
+  },
+};

@@ -1,0 +1,211 @@
+"""Root helper + service actions + catalog, with fake systemctl/docker."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from lokaleai import helper
+from lokaleai.plugins.catalog import load_catalog
+from lokaleai.plugins.services import compose_state, is_protected
+
+FAKE = """#!/bin/sh
+echo "$0 $*" >> "{log}"
+[ -n "$FAIL" ] && exit 1
+exit 0
+"""
+
+
+@pytest.fixture
+def helper_env(tmp_path, monkeypatch):
+    short = Path(tempfile.mkdtemp(prefix="lai", dir="/tmp"))  # unix socket paths must stay short
+    log = tmp_path / "calls.log"
+    for name in ("systemctl", "docker"):
+        f = tmp_path / name
+        f.write_text(FAKE.format(log=log))
+        f.chmod(f.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("LAI_HELPER_SOCKET", str(short / "h.sock"))
+    monkeypatch.setenv("LAI_SERVICES_DIR", str(tmp_path / "services"))
+    monkeypatch.setenv("LAI_HELPER_SYSTEMCTL", str(tmp_path / "systemctl"))
+    monkeypatch.setenv("LAI_HELPER_DOCKER", str(tmp_path / "docker"))
+    cfg = helper.Config()
+    cfg.services.mkdir()
+    server = helper.make_server(cfg)
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    yield cfg, log
+    server.shutdown()
+    server.server_close()
+    shutil.rmtree(short, ignore_errors=True)
+
+
+def calls(log: Path) -> list[str]:
+    return log.read_text().splitlines() if log.exists() else []
+
+
+def test_catalog_manifests_valid():
+    cat = load_catalog()
+    assert {"open-webui", "whisper-asr", "wyoming-whisper", "wyoming-piper"} <= set(cat)
+    for cid, m in cat.items():
+        assert m["id"] == cid and m["name"]["nl"] and m["name"]["en"]
+        keys = {v["key"] for v in m["env"]}
+        assert m["port_var"] in keys
+        compose = (helper.Config().catalog / cid / "compose.yml").read_text()
+        for k in keys:
+            assert "${" + k in compose, (cid, k)
+
+
+def test_helper_unit_ops(helper_env):
+    cfg, log = helper_env
+    assert helper.handle(cfg, {"op": "ping"})["ok"]
+    assert helper.handle(cfg, {"op": "unit", "unit": "comfyui.service", "action": "restart"})["ok"]
+    assert calls(log)[-1].endswith("systemctl restart comfyui.service")
+    for unit in ("sshd.service", "docker.service", "lokale-ai.service", "pve-cluster.service", "x;rm -rf /.service", "foo"):
+        assert helper.handle(cfg, {"op": "unit", "unit": unit, "action": "stop"}) == {"ok": False, "error": "refused"}
+    assert helper.handle(cfg, {"op": "unit", "unit": "comfyui.service", "action": "mask"})["error"] == "refused"
+    assert helper.handle(cfg, {"op": "nope", "id": "abc"})["error"] == "unknown_op"
+
+
+def test_helper_install_compose_uninstall(helper_env):
+    cfg, log = helper_env
+    assert helper.handle(cfg, {"op": "install", "id": "not-there"})["error"] == "not_in_catalog"
+    assert helper.handle(cfg, {"op": "install", "id": "../etc"})["error"] == "bad_id"
+    bad = helper.handle(cfg, {"op": "install", "id": "wyoming-piper", "env": {"PORT": "1;reboot"}})
+    assert bad["error"].startswith("bad_value") and not (cfg.services / "wyoming-piper").exists()
+    res = helper.handle(cfg, {"op": "install", "id": "wyoming-piper", "env": {"PORT": "10222", "EVIL": "x"}})
+    assert res["ok"]
+    env = (cfg.services / "wyoming-piper" / ".env").read_text()
+    assert "PORT=10222" in env and "EVIL" not in env
+    assert "-p lai-wyoming-piper" in calls(log)[-1] and calls(log)[-1].endswith("up -d")
+    assert helper.handle(cfg, {"op": "install", "id": "wyoming-piper"})["error"] == "already_installed"
+    assert helper.handle(cfg, {"op": "compose", "id": "wyoming-piper", "action": "restart"})["ok"]
+    assert helper.handle(cfg, {"op": "compose", "id": "wyoming-piper", "action": "exec"})["error"] == "refused"
+    assert helper.handle(cfg, {"op": "compose", "id": "other", "action": "stop"})["error"] == "refused"
+    assert helper.handle(cfg, {"op": "uninstall", "id": "wyoming-piper", "purge": True})["ok"]
+    assert calls(log)[-1].endswith("down -v") and not (cfg.services / "wyoming-piper").exists()
+
+
+def test_helper_install_failure_cleans_up(helper_env, monkeypatch):
+    cfg, log = helper_env
+    monkeypatch.setenv("FAIL", "1")
+    assert not helper.handle(cfg, {"op": "install", "id": "whisper-asr"})["ok"]
+    assert not (cfg.services / "whisper-asr").exists()
+
+
+def test_helper_socket_roundtrip(helper_env):
+    import asyncio
+
+    cfg, _ = helper_env
+    assert asyncio.run(helper.call(cfg.socket, {"op": "ping"}, timeout=5)) == {"ok": True}
+    assert asyncio.run(helper.call("/tmp/does-not-exist.sock", {"op": "ping"}, timeout=1))["error"] == "helper_unavailable"
+
+
+def test_compose_state():
+    assert compose_state('[{"State":"running"}]') == "active"
+    assert compose_state('{"State":"running"}\n{"State":"exited"}') == "inactive"
+    assert compose_state("") == "inactive"
+
+
+def test_is_protected():
+    prot = ["pentest", "orchestrator", "ai-verslag", "aiverslag"]
+    assert is_protected({"name": "Pentest orchestrator"}, prot)
+    assert is_protected({"name": "Mijn verslag", "unit": "aiverslag-worker.service"}, prot)
+    assert not is_protected({"name": "ComfyUI", "unit": "comfyui.service"}, prot)
+
+
+def test_service_actions_and_catalog(admin, helper_env):
+    cfg, log = helper_env
+    admin.ctx.settings.helper_socket = cfg.socket
+    admin.post(
+        "/api/plugins/services/config",
+        json={
+            "services": [
+                {"name": "ComfyUI", "url": "http://127.0.0.1:9/", "unit": "comfyui.service"},
+                {"name": "Pentest orchestrator", "url": "http://127.0.0.1:9/"},
+                {"name": "Alleen URL", "url": "http://127.0.0.1:9/"},
+            ]
+        },
+    )
+    s = {x["name"]: x for x in admin.get("/api/p/services/status").json()["services"]}
+    assert s["ComfyUI"]["manageable"] and not s["ComfyUI"]["protected"]
+    assert s["Pentest orchestrator"]["protected"] and not s["Pentest orchestrator"]["manageable"]
+    assert not s["Alleen URL"]["manageable"]
+
+    act = lambda name, confirm=None: admin.post(  # noqa: E731
+        "/api/p/services/action", json={"name": name, "action": "restart", "confirm": confirm or name}
+    )
+    assert act("ComfyUI", "comfy").status_code == 400
+    assert act("Pentest orchestrator").status_code == 403
+    assert act("Alleen URL").status_code == 400
+    assert act("Onbekend").status_code == 404
+    assert act("ComfyUI").status_code == 200
+    assert calls(log)[-1].endswith("restart comfyui.service")
+
+    lst = admin.get("/api/p/catalog/list").json()
+    assert lst["helper"] and any(i["id"] == "wyoming-piper" for i in lst["items"])
+    assert admin.post("/api/p/catalog/install", json={"id": "wyoming-piper", "env": {"PORT": "a b"}}).status_code == 400
+    assert admin.post("/api/p/catalog/install", json={"id": "wyoming-piper", "env": {"PORT": "10333"}}).status_code == 200
+    for _ in range(100):
+        job = next(i for i in admin.get("/api/p/catalog/list").json()["items"] if i["id"] == "wyoming-piper")["job"]
+        if job["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert job["status"] == "done", job
+    svc = next(x for x in admin.get("/api/plugins").json()["plugins"] if x["id"] == "services")["config"]["services"]
+    piper = next(x for x in svc if x.get("catalog") == "wyoming-piper")
+    assert json.dumps(piper) and piper["catalog"] == "wyoming-piper"
+    s = {x["name"]: x for x in admin.get("/api/p/services/status").json()["services"]}
+    assert s[piper["name"]]["manageable"]
+    body = {"name": piper["name"], "action": "stop", "confirm": piper["name"]}
+    assert admin.post("/api/p/services/action", json=body).status_code == 200
+    assert calls(log)[-1].endswith(" stop")
+
+    assert admin.post("/api/p/catalog/remove", json={"id": "wyoming-piper", "confirm": "nee"}).status_code == 400
+    assert admin.post("/api/p/catalog/remove", json={"id": "wyoming-piper", "confirm": "wyoming-piper"}).status_code == 200
+    assert not (cfg.services / "wyoming-piper").exists()
+    svc = next(x for x in admin.get("/api/plugins").json()["plugins"] if x["id"] == "services")["config"]["services"]
+    assert not any(x.get("catalog") for x in svc)
+    assert os.path.exists(cfg.socket)
+
+
+def test_helper_configure_keeps_secret(helper_env):
+    cfg, log = helper_env
+    res = helper.handle(cfg, {"op": "install", "id": "open-webui", "env": {"OPENAI_API_KEY": "sk-abc_123"}})
+    assert res["ok"]
+    envf = cfg.services / "open-webui" / ".env"
+    assert oct(envf.stat().st_mode & 0o777) == "0o600" and "OPENAI_API_KEY=sk-abc_123" in envf.read_text()
+    assert helper.handle(cfg, {"op": "configure", "id": "open-webui", "env": {"PORT": "3090", "OPENAI_API_KEY": ""}})["ok"]
+    text = envf.read_text()
+    assert "PORT=3090" in text and "OPENAI_API_KEY=sk-abc_123" in text
+    bad = helper.handle(cfg, {"op": "configure", "id": "open-webui", "env": {"OPENAI_API_KEY": "a b"}})
+    assert bad["error"].startswith("bad_value") and "sk-abc_123" in envf.read_text()
+    assert helper.handle(cfg, {"op": "configure", "id": "whisper-asr", "env": {}})["error"] == "not_installed"
+
+
+def test_catalog_secret_never_returned(admin, helper_env):
+    cfg, _ = helper_env
+    admin.ctx.settings.helper_socket = cfg.socket
+    body = {"id": "open-webui", "env": {"OPENAI_API_KEY": "sk-geheim-42"}}
+    assert admin.post("/api/p/catalog/install", json=body).status_code == 200
+    for _ in range(100):
+        item = next(i for i in admin.get("/api/p/catalog/list").json()["items"] if i["id"] == "open-webui")
+        if item["job"]["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert item["installed"]["env"]["OPENAI_API_KEY"] is True
+    assert admin.post("/api/p/catalog/configure", json={"id": "open-webui", "env": {"PORT": "3091"}}).status_code == 200
+    assert "sk-geheim-42" in (cfg.services / "open-webui" / ".env").read_text()
+    everything = admin.get("/api/p/catalog/list").text + admin.get("/api/plugins").text + admin.get("/api/audit").text
+    assert "sk-geheim-42" not in everything
+    item = next(i for i in admin.get("/api/p/catalog/list").json()["items"] if i["id"] == "open-webui")
+    assert item["installed"]["env"]["PORT"] == "3091" and item["installed"]["env"]["OPENAI_API_KEY"] is True
+    svc = next(x for x in admin.get("/api/plugins").json()["plugins"] if x["id"] == "services")["config"]["services"]
+    assert any(s["url"] == "http://127.0.0.1:3091/health" for s in svc)

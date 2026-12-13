@@ -55,6 +55,8 @@ class Settings:
     managed_by: str = field(default_factory=lambda: os.environ.get("LAI_MANAGED_BY", "").strip().lower())
     bmc_url: str = field(default_factory=lambda: os.environ.get("LAI_BMC_URL", ""))
     allow_external_plugins: bool = field(default_factory=lambda: _bool("LAI_ALLOW_EXTERNAL_PLUGINS", False))
+    helper_socket: str = field(default_factory=lambda: os.environ.get("LAI_HELPER_SOCKET", "/run/lokale-ai-helper/helper.sock"))
+    services_dir: str = field(default_factory=lambda: os.environ.get("LAI_SERVICES_DIR", "/var/lib/lokale-ai-services"))
     demo: bool = field(default_factory=lambda: _bool("LAI_DEMO", False))
 
     @property

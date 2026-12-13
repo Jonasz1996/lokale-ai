@@ -16,7 +16,8 @@ client, and the health of the AI services around it. Every feature is a plugin.
 | **Model library** | All downloaded models with size, family, quantisation and last user. Download new models with a size estimate against free disk, delete with typed confirmation (refused while loaded). |
 | **GPU** | VRAM, load, temperature and power per GPU (nvidia-smi), processes on the GPU with their owner (systemd unit, container or your own label), and an optional time-slot plan per clock hour. |
 | **Usage** | Requests, tokens in/out, average and total time per client for 1 h to 30 days. Read-only from Ollama's request log, or exact (model + tokens) through the optional metering proxy. |
-| **Services** | Read-only status of the other AI services on the box (HTTP health, systemd unit, uptime, requests and models in the last 24 h). |
+| **Services** | Status of the AI services on the box (HTTP health, systemd unit or container, uptime, requests and models in the last 24 h), what each one is used for, discovery, and start/stop/restart with typed confirmation. Protected services stay locked. |
+| **Catalog** | Install extra AI services as Docker Compose stacks (Open WebUI, Whisper, Wyoming Whisper/Piper), change settings and API keys later, remove them. Keys live only in the stack's `.env` (0600, root) and are never shown again. |
 
 Core: local login with TOTP MFA (always works on its own), optional OIDC (e.g. Authentik) that only
 links to existing accounts, admin/viewer roles, audit log, EN/NL interface, About & updates page with
@@ -27,6 +28,7 @@ self-update (blocked when ClusterForge manages the install).
 * Read-only towards other services. Nothing is unloaded, deleted or reconfigured without an explicit
   admin action with MFA, and unload/delete need the model name typed as confirmation.
 * The metering proxy is **off** by default. Clients only pass through it once you point them at it.
+* Root actions go through a small root helper (`lokale-ai-helper`) with a fixed list of operations.
 * No telemetry. Runs as its own unprivileged user with systemd sandboxing.
 
 ## Install (bare metal / LXC, offline bundle)

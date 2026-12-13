@@ -1,0 +1,11 @@
+services:
+  wyoming-piper:
+    image: rhasspy/wyoming-piper:latest
+    restart: unless-stopped
+    command: --voice ${VOICE}
+    ports:
+      - "${PORT}:10200"
+    volumes:
+      - data:/data
+volumes:
+  data:

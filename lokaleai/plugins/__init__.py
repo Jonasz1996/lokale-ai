@@ -74,9 +74,16 @@ class Plugin:
 
 
 def _builtin_plugins() -> list[Plugin]:
-    from . import gpu, models, ollama, services, usage
+    from . import catalog, gpu, models, ollama, services, usage
 
-    return [ollama.OllamaPlugin(), models.ModelsPlugin(), gpu.GpuPlugin(), usage.UsagePlugin(), services.ServicesPlugin()]
+    return [
+        ollama.OllamaPlugin(),
+        models.ModelsPlugin(),
+        gpu.GpuPlugin(),
+        usage.UsagePlugin(),
+        services.ServicesPlugin(),
+        catalog.CatalogPlugin(),
+    ]
 
 
 def _load_external(path: Path) -> Plugin | None:

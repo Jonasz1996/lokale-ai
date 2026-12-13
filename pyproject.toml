@@ -29,7 +29,7 @@ version = { attr = "lokaleai.__version__" }
 include = ["lokaleai*"]
 
 [tool.setuptools.package-data]
-lokaleai = ["static/*", "static/**/*"]
+lokaleai = ["static/*", "static/**/*", "catalog/*/*"]
 
 [tool.ruff]
 line-length = 130

@@ -1,0 +1,241 @@
+"""Root helper for Lokale AI (runs as its own systemd service, stdlib only).
+
+The web app runs unprivileged. For the few actions that need root it talks to this helper over a
+unix socket (group lokaleai, mode 0660). The helper only knows a fixed set of operations:
+
+* unit     start/stop/restart/status of a systemd unit (denylist for system-critical units)
+* compose  up/stop/restart/down/ps of a stack that Lokale AI installed itself (own folder only)
+* install  copy a catalog entry (shipped with the release, never sent by the app) into the
+           services folder, write its .env from declared variables only, and start it
+* configure change the variables of an installed stack (secrets stay unless replaced) and recreate it
+* uninstall stop and remove such a stack (volumes are kept unless purge is set)
+
+Every request is logged to stdout (journal).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import socket
+import socketserver
+import subprocess
+import sys
+from pathlib import Path
+
+UNIT_RE = re.compile(r"^[A-Za-z0-9@._-]{1,120}\.service$")
+ID_RE = re.compile(r"^[a-z][a-z0-9-]{1,40}$")
+VALUE_RE = re.compile(r"^[A-Za-z0-9._:/@,+=-]{0,200}$")
+SECRET_RE = re.compile(r"^[A-Za-z0-9._:/@,+=~-]{0,512}$")  # API keys/tokens: no spaces, quotes or newlines
+DENY_RE = re.compile(
+    r"^(ssh|sshd|systemd-.*|dbus|cron|networking|network.*|docker|containerd|lxc.*|pve.*|corosync|"
+    r"lokale-ai.*|ufw|nftables|getty.*|user@.*|polkit|rsyslog|journald)\.service$"
+)
+UNIT_ACTIONS = {"start", "stop", "restart", "status"}
+COMPOSE_ACTIONS = {"up", "stop", "restart", "down", "ps", "pull"}
+
+
+class Config:
+    def __init__(self) -> None:
+        self.socket = os.environ.get("LAI_HELPER_SOCKET", "/run/lokale-ai-helper/helper.sock")
+        self.group = os.environ.get("LAI_HELPER_GROUP", "lokaleai")
+        # The catalog ships inside the installed package, next to this file (never sent by the app).
+        self.catalog = Path(os.environ.get("LAI_CATALOG_DIR", str(Path(__file__).resolve().parent / "catalog")))
+        self.services = Path(os.environ.get("LAI_SERVICES_DIR", "/var/lib/lokale-ai-services"))
+        self.systemctl = os.environ.get("LAI_HELPER_SYSTEMCTL", "systemctl")
+        self.docker = os.environ.get("LAI_HELPER_DOCKER", "docker")
+
+
+def _run(cmd: list[str], timeout: int = 120, cwd: Path | None = None) -> dict:
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd)
+        return {"ok": p.returncode == 0, "code": p.returncode, "out": (p.stdout + p.stderr)[-4000:]}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "code": -1, "out": "timeout"}
+    except OSError as exc:
+        return {"ok": False, "code": -1, "out": str(exc)}
+
+
+def _compose(cfg: Config, sid: str, *args: str, timeout: int = 600) -> dict:
+    d = cfg.services / sid
+    return _run(
+        [cfg.docker, "compose", "-p", f"lai-{sid}", "-f", str(d / "compose.yml"), "--env-file", str(d / ".env"), *args],
+        timeout=timeout,
+        cwd=d,
+    )
+
+
+def _build_env(manifest: dict, env_in: dict, old: dict[str, str]) -> tuple[dict[str, str], str | None]:
+    """Only declared variables. Secrets: an empty value keeps the old one."""
+    env: dict[str, str] = {}
+    for var in manifest.get("env", []):
+        key = var["key"]
+        secret = bool(var.get("secret"))
+        if key in env_in:
+            val = str(env_in[key])
+            if secret and val == "" and key in old:
+                val = old[key]
+        else:
+            val = old.get(key, str(var.get("default", "")))
+        if not (SECRET_RE if secret else VALUE_RE).match(val):
+            return {}, f"bad_value:{key}"
+        env[key] = val
+    return env, None
+
+
+def _read_env(path: Path) -> dict[str, str]:
+    out = {}
+    try:
+        for line in path.read_text().splitlines():
+            if "=" in line and not line.startswith("#"):
+                k, v = line.split("=", 1)
+                out[k] = v
+    except OSError:
+        pass
+    return out
+
+
+def _write_env(path: Path, env: dict[str, str]) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write("".join(f"{k}={v}\n" for k, v in env.items()))
+    os.chmod(path, 0o600)
+
+
+def handle(cfg: Config, req: dict) -> dict:
+    op = req.get("op")
+    if op == "ping":
+        return {"ok": True}
+    if op == "unit":
+        unit, action = str(req.get("unit", "")), req.get("action")
+        if not UNIT_RE.match(unit) or DENY_RE.match(unit) or action not in UNIT_ACTIONS:
+            return {"ok": False, "error": "refused"}
+        if action == "status":
+            return _run([cfg.systemctl, "is-active", unit], timeout=10) | {"ok": True}
+        return _run([cfg.systemctl, action, unit], timeout=120)
+    sid = str(req.get("id", ""))
+    if not ID_RE.match(sid):
+        return {"ok": False, "error": "bad_id"}
+    if op == "compose":
+        action = req.get("action")
+        if action not in COMPOSE_ACTIONS or not (cfg.services / sid / "compose.yml").exists():
+            return {"ok": False, "error": "refused"}
+        args = {"up": ["up", "-d"], "ps": ["ps", "--format", "json"]}.get(action, [action])
+        return _compose(cfg, sid, *args)
+    if op == "install":
+        src = cfg.catalog / sid
+        if not (src / "manifest.json").exists() or not (src / "compose.yml").exists():
+            return {"ok": False, "error": "not_in_catalog"}
+        dst = cfg.services / sid
+        if dst.exists():
+            return {"ok": False, "error": "already_installed"}
+        manifest = json.loads((src / "manifest.json").read_text())
+        env, err = _build_env(manifest, req.get("env") or {}, {})
+        if err:
+            return {"ok": False, "error": err}
+        dst.mkdir(parents=True, mode=0o750)
+        shutil.copy2(src / "compose.yml", dst / "compose.yml")
+        _write_env(dst / ".env", env)
+        res = _compose(cfg, sid, "up", "-d", timeout=1800)
+        if not res["ok"]:
+            _compose(cfg, sid, "down", timeout=300)
+            shutil.rmtree(dst, ignore_errors=True)
+        return res
+    if op == "configure":
+        dst = cfg.services / sid
+        src = cfg.catalog / sid
+        if not (dst / "compose.yml").exists() or not (src / "manifest.json").exists():
+            return {"ok": False, "error": "not_installed"}
+        manifest = json.loads((src / "manifest.json").read_text())
+        old = _read_env(dst / ".env")
+        env, err = _build_env(manifest, req.get("env") or {}, old)
+        if err:
+            return {"ok": False, "error": err}
+        shutil.copy2(dst / ".env", dst / ".env.bak")
+        shutil.copy2(src / "compose.yml", dst / "compose.yml")  # also picks up catalog updates
+        _write_env(dst / ".env", env)
+        res = _compose(cfg, sid, "up", "-d", timeout=1800)
+        if not res["ok"]:
+            shutil.copy2(dst / ".env.bak", dst / ".env")
+            _compose(cfg, sid, "up", "-d", timeout=600)
+        return res
+    if op == "uninstall":
+        dst = cfg.services / sid
+        if not (dst / "compose.yml").exists():
+            return {"ok": False, "error": "not_installed"}
+        args = ["down", "-v"] if req.get("purge") else ["down"]
+        res = _compose(cfg, sid, *args, timeout=300)
+        if res["ok"]:
+            shutil.rmtree(dst, ignore_errors=True)
+        return res
+    return {"ok": False, "error": "unknown_op"}
+
+
+def make_server(cfg: Config) -> socketserver.UnixStreamServer:
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self) -> None:
+            try:
+                req = json.loads(self.rfile.readline(65536) or b"{}")
+                res = handle(cfg, req) if isinstance(req, dict) else {"ok": False, "error": "bad_request"}
+            except Exception as exc:  # noqa: BLE001
+                res = {"ok": False, "error": type(exc).__name__}
+            safe = {k: req.get(k) for k in ("op", "action", "unit", "id")} if isinstance(req, dict) else {}
+            print(json.dumps({"req": safe, "ok": res.get("ok"), "error": res.get("error")}), flush=True)
+            self.wfile.write(json.dumps(res).encode() + b"\n")
+
+    path = Path(cfg.socket)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        path.unlink()
+    server = socketserver.ThreadingUnixStreamServer(str(path), Handler)
+    os.chmod(path, 0o660)
+    if os.geteuid() == 0:
+        import grp
+
+        try:
+            os.chown(path, 0, grp.getgrnam(cfg.group).gr_gid)
+        except KeyError:
+            pass
+    return server
+
+
+def main() -> None:
+    cfg = Config()
+    cfg.services.mkdir(parents=True, exist_ok=True, mode=0o750)
+    server = make_server(cfg)
+    print(f"lokale-ai-helper listening on {cfg.socket}", flush=True)
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+
+
+async def call(socket_path: str, req: dict, timeout: float = 1900) -> dict:
+    """Client side, used by the web app."""
+    import asyncio
+
+    try:
+        reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(socket_path), 5)
+    except (TimeoutError, OSError):
+        return {"ok": False, "error": "helper_unavailable"}
+    try:
+        writer.write(json.dumps(req).encode() + b"\n")
+        await writer.drain()
+        line = await asyncio.wait_for(reader.readline(), timeout)
+        return json.loads(line or b"{}")
+    except (TimeoutError, OSError, ValueError):
+        return {"ok": False, "error": "helper_error"}
+    finally:
+        writer.close()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--check":
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(Config().socket)
+        s.sendall(b'{"op":"ping"}\n')
+        print(s.recv(100).decode().strip())
+    else:
+        main()

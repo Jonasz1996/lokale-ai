@@ -1,0 +1,13 @@
+services:
+  whisper-asr:
+    image: onerahmet/openai-whisper-asr-webservice:latest
+    restart: unless-stopped
+    ports:
+      - "${PORT}:9000"
+    environment:
+      ASR_MODEL: ${ASR_MODEL}
+      ASR_ENGINE: ${ASR_ENGINE}
+    volumes:
+      - cache:/root/.cache
+volumes:
+  cache:

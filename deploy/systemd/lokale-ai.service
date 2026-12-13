@@ -1,7 +1,7 @@
 [Unit]
 Description=Lokale AI web interface
-After=network-online.target ollama.service
-Wants=network-online.target
+After=network-online.target ollama.service lokale-ai-helper.service
+Wants=network-online.target lokale-ai-helper.service
 
 [Service]
 Type=simple
@@ -17,7 +17,7 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-ReadWritePaths=/var/lib/lokale-ai
+ReadWritePaths=/var/lib/lokale-ai -/run/lokale-ai-helper
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
