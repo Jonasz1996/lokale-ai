@@ -90,13 +90,17 @@ class CatalogPlugin(Plugin):
     id = "catalog"
     version = "0.1.0"
     order = 60
-    name = {"en": "Catalog", "nl": "Catalogus"}
+    name = {"en": "Plugins", "nl": "Plugins"}
     description = {
-        "en": "Install extra AI services on this machine as a plugin (Docker Compose), and remove them again.",
-        "nl": "Extra AI-diensten op deze machine installeren als plugin (Docker Compose) en weer verwijderen.",
+        "en": "Every feature is a plugin. Turn built-in plugins on or off, and install extra AI services as plugins.",
+        "nl": "Elke functie is een plugin. Ingebouwde plugins aan- of uitzetten en extra AI-diensten installeren als plugin.",
     }
     i18n = {
         "en": {
+            "builtin": "Active plugins",
+            "available": "Available to install",
+            "on": "On",
+            "settings_in_admin": "Settings: Admin",
             "installed": "Installed",
             "install": "Install",
             "remove": "Remove",
@@ -115,6 +119,10 @@ class CatalogPlugin(Plugin):
             "secret_empty": "not set",
         },
         "nl": {
+            "builtin": "Actieve plugins",
+            "available": "Beschikbaar om te installeren",
+            "on": "Aan",
+            "settings_in_admin": "Instellingen: Beheer",
             "installed": "Geïnstalleerd",
             "install": "Installeren",
             "remove": "Verwijderen",
