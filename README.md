@@ -31,7 +31,19 @@ self-update (blocked when ClusterForge manages the install).
 * Root actions go through a small root helper (`lokale-ai-helper`) with a fixed list of operations.
 * No telemetry. Runs as its own unprivileged user with systemd sandboxing.
 
-## Install (bare metal / LXC, offline bundle)
+## Install (bare metal / LXC)
+
+Needs Debian 12/13 or Ubuntu 22.04+ with systemd, `python3` >= 3.11 + `python3-venv`, `curl`, and
+Ollama on the same machine. One line, with internet:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Jonasz1996/lokale-ai/main/deploy/get.sh | sudo bash
+```
+
+It downloads the latest release, checks the checksum and runs the installer (options such as
+`--port 8095` or `--version 0.2.2` go after `sudo bash -s --`).
+
+### Offline bundle
 
 Download `lokale-ai-bundle-<version>.tar.gz` from the releases, check the `.sha256`, then:
 
@@ -46,12 +58,16 @@ password is written to `/root/lokale-ai-admin.txt`. Log in, set up MFA under Acc
 password. Settings live in `/etc/lokale-ai.env` (see [deploy/lokale-ai.env.example](deploy/lokale-ai.env.example)).
 
 Roll back to the previous version (database included): `sudo /opt/lokale-ai/current/deploy/install.sh --terug`.
+Remove: `sudo /opt/lokale-ai/current/deploy/install.sh --verwijder` (data kept; add `--purge` to delete it).
+Settings without editing the file: `--set LAI_PUBLIC_URL=https://...` (repeatable).
+
+Managed by ClusterForge: see [docs/clusterforge.md](docs/clusterforge.md).
 
 ### Docker
 
 ```bash
 docker run -d --name lokale-ai --network host --gpus all -v lokale-ai:/data \
-  -e LAI_PROXY_ENABLED=1 ghcr.io/OWNER/lokale-ai:<version>
+  -e LAI_PROXY_ENABLED=1 ghcr.io/jonasz1996/lokale-ai:v<version>
 ```
 
 ## Metering proxy
