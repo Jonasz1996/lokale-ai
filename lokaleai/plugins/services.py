@@ -347,6 +347,14 @@ class ServicesPlugin(Plugin):
                     changes.append(f"removed {svc.get('name')} (port {item['port']} does not answer like it)")
                     continue
                 svc["url"] = f"http://127.0.0.1:{item['port']}{item['path']}"
+            # Same local port as a better-known entry (e.g. an old generic name for port 7860): keep one.
+            port_m = re.match(r"^http://127\.0\.0\.1:(\d+)", svc.get("url") or "")
+            if port_m and not svc.get("unit") and not svc.get("catalog") and not known_item(svc):
+                twin = next((o for o in current if o is not svc and known_item(o)
+                             and (o.get("url") or "").startswith(f"http://127.0.0.1:{port_m.group(1)}")), None)  # fmt: skip
+                if twin:
+                    changes.append(f"removed {svc.get('name')} (same port as {twin.get('name')})")
+                    continue
             nm = svc.get("name") or ""
             alias = client_aliases(c).get(nm) if IP_RE.match(nm) else None
             if alias:

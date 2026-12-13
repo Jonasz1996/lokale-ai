@@ -327,6 +327,8 @@ def test_services_tidy(admin, monkeypatch):
                 {"name": "llama.cpp server", "url": "http://127.0.0.1:8080/health", "unit": "ollama.service"},
                 {"name": "openjarvis", "url": "", "unit": "openjarvis.service"},
                 {"name": "127.0.0.1", "url": "", "client": "127.0.0.1"},
+                {"name": "AI worker (Gradio / Real-ESRGAN)", "url": "http://127.0.0.1:7860/"},
+                {"name": "ModLab AI worker", "url": "http://127.0.0.1:7860/health"},
             ]
         },
     )
@@ -336,6 +338,7 @@ def test_services_tidy(admin, monkeypatch):
     p = admin.ctx.plugins.plugins["services"]
     run(admin, p.tidy, admin.ctx)
     s = {x["name"]: x for x in admin.get("/api/p/services/status").json()["services"]}
+    assert "AI worker (Gradio / Real-ESRGAN)" not in s
     assert "openjarvis" not in s and "vLLM / OpenAI-compatible" not in s and "llama.cpp server" not in s
     assert "llm-api" in s and s["llm-api"]["purpose"] == "LLM FastAPI Service"
     assert "ModLab AI worker" in s and s["ModLab AI worker"]["purpose"]["nl"]
