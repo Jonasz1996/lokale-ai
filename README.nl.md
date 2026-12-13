@@ -14,7 +14,8 @@ requests en tokens per client, en de status van de AI-diensten eromheen. Elke fu
 | **Modelbibliotheek** | Alle gedownloade modellen met grootte, familie, kwantisatie en laatste gebruiker. Nieuwe modellen downloaden met een schatting tegenover de vrije schijfruimte, verwijderen met getypte bevestiging (geweigerd zolang geladen). |
 | **GPU** | VRAM, belasting, temperatuur en vermogen per GPU (nvidia-smi), processen op de GPU met eigenaar (systemd-unit, container of eigen label) en een optioneel tijdslotplan per klokuur. |
 | **Gebruik** | Requests, tokens in/uit, gemiddelde en totale tijd per client over 1 uur tot 30 dagen. Alleen-lezen uit Ollama's requestlog, of exact (model + tokens) via de optionele meetproxy. |
-| **Diensten** | Alleen-lezen status van de andere AI-diensten op de machine (HTTP, systemd-unit, uptime, requests en modellen in de laatste 24 u). |
+| **Diensten** | Status van de AI-diensten op de machine (HTTP, systemd-unit of container, uptime, requests en modellen in de laatste 24 u), waarvoor elke dienst dient, automatisch zoeken, en starten/stoppen/herstarten met getypte bevestiging. Beschermde diensten blijven op slot. |
+| **Catalogus** | Extra AI-diensten installeren als Docker Compose-stack (Open WebUI, Whisper, Wyoming Whisper/Piper), instellingen en API-sleutels later aanpassen, weer verwijderen. Sleutels staan alleen in de `.env` van de stack (0600, root) en worden nooit meer getoond. |
 
 Kern: lokale login met TOTP-MFA (werkt altijd op zichzelf), optionele OIDC (bv. Authentik) die
 alleen aan bestaande accounts koppelt, rollen beheerder/kijker, auditlog, interface in EN/NL,
@@ -26,6 +27,9 @@ pagina Over & updates met zelfupdate (geblokkeerd als ClusterForge de installati
   expliciete actie van een beheerder met MFA; ontladen en verwijderen vragen de getypte modelnaam.
 * De meetproxy staat standaard **uit**. Clients gaan er pas door als jij ze ernaar laat wijzen.
 * Geen telemetrie. Draait als eigen gebruiker zonder rechten, met systemd-sandboxing.
+* Acties die root nodig hebben gaan via een kleine root-helper (`lokale-ai-helper`) met een vaste
+  lijst handelingen: systemd-units starten/stoppen (nooit ssh, docker, Proxmox, firewall of zichzelf)
+  en alleen stacks uit de meegeleverde catalogus beheren.
 
 ## Installeren (offline bundel)
 

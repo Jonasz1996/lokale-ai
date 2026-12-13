@@ -31,7 +31,7 @@ const totp = (s) => execFileSync(PY, ['-c', 'import sys;from lokaleai.security i
     await post('/api/plugins/services/config', { services: [{ name: 'Ollama', url: ollama + '/api/version' }, { name: 'Upscaler', url: 'http://127.0.0.1:9/' }] });
     await post('/api/p/ollama/load', { model: 'qwen3:8b' });
   }, process.env.OLLAMA || 'http://127.0.0.1:11999');
-  const pages = [['overview', '#/'], ['ollama', '#/p/ollama'], ['models', '#/p/models'], ['gpu', '#/p/gpu'], ['usage', '#/p/usage'], ['services', '#/p/services'], ['admin', '#/admin'], ['account', '#/account'], ['about', '#/about']];
+  const pages = [['overview', '#/'], ['ollama', '#/p/ollama'], ['models', '#/p/models'], ['gpu', '#/p/gpu'], ['usage', '#/p/usage'], ['services', '#/p/services'], ['catalog', '#/p/catalog'], ['admin', '#/admin'], ['account', '#/account'], ['about', '#/about']];
   for (const [name, hash] of pages) {
     await p.goto(BASE + '/' + hash);
     await p.waitForTimeout(1000);

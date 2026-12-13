@@ -1,0 +1,23 @@
+[Unit]
+Description=Lokale AI root helper (start/stop services, install catalog services)
+Documentation=https://github.com/Jonasz1996/lokale-ai/blob/main/docs/plugins.md
+After=docker.service
+Before=lokale-ai.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/lokale-ai.env
+ExecStart=/opt/lokale-ai/current/venv/bin/python -m lokaleai.helper
+RuntimeDirectory=lokale-ai-helper
+RuntimeDirectoryMode=0755
+Restart=always
+RestartSec=3
+# Root is needed for systemctl and docker. It only accepts the fixed operations in lokaleai/helper.py.
+UMask=0027
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

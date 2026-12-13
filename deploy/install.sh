@@ -42,7 +42,9 @@ health() {
 
 start_service() {
   systemctl daemon-reload
-  systemctl enable lokale-ai.service lokale-ai-update.path >/dev/null 2>&1 || true
+  systemctl enable lokale-ai.service lokale-ai-update.path lokale-ai-helper.service >/dev/null 2>&1 || true
+  # The helper is optional for the web app: if it does not start, only service actions are unavailable.
+  systemctl restart lokale-ai-helper.service || say "Warning: lokale-ai-helper did not start (service actions unavailable)."
   systemctl restart lokale-ai.service
   systemctl restart lokale-ai-update.path || true
   if ! health; then
@@ -154,7 +156,9 @@ if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active
   fi
 fi
 
-install -m 0644 "$HERE/deploy/systemd/"lokale-ai.service "$HERE/deploy/systemd/"lokale-ai-update.{path,service} /etc/systemd/system/
+install -m 0644 "$HERE/deploy/systemd/"lokale-ai.service "$HERE/deploy/systemd/"lokale-ai-update.{path,service} \
+  "$HERE/deploy/systemd/"lokale-ai-helper.service /etc/systemd/system/
+install -d -m 0750 /var/lib/lokale-ai-services
 [[ -L $PREFIX/current ]] && ln -sfn "$(readlink -f "$PREFIX/current")" "$PREFIX/previous"
 ln -sfn "$REL" "$PREFIX/current"
 

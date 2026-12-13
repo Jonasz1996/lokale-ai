@@ -14,7 +14,7 @@ def run(client, coro_fn, *args):
 
 def test_plugin_list_and_toggle(admin):
     ids = [p["id"] for p in admin.get("/api/plugins").json()["plugins"]]
-    assert ids == ["ollama", "models", "gpu", "usage", "services"]
+    assert ids == ["ollama", "models", "gpu", "usage", "services", "catalog"]
     assert admin.post("/api/plugins/gpu/enabled", json={"enabled": False}).status_code == 200
     assert admin.get("/api/p/gpu/status").status_code == 404
     assert admin.post("/api/plugins/gpu/enabled", json={"enabled": True}).status_code == 200
@@ -213,7 +213,7 @@ def test_static_and_headers(client):
     assert r.status_code == 200 and "Lokale AI" in r.text
     assert "default-src 'self'" in r.headers["content-security-policy"]
     assert client.get("/i18n/nl.json").json()["overview"] == "Overzicht"
-    for pid in ["ollama", "models", "gpu", "usage", "services"]:
+    for pid in ["ollama", "models", "gpu", "usage", "services", "catalog"]:
         assert client.get(f"/plugins/{pid}.js").status_code == 200
 
 
@@ -240,12 +240,17 @@ def test_detect_suggest_and_add(admin, monkeypatch):
         return ["ollama.service", "aiverslag-web.service", "cron.service", "jarvis.service"]
 
     monkeypatch.setattr(services, "running_units", units)
+
+    async def probes(c, ports):
+        return {11434: True, 7860: True}
+
+    monkeypatch.setattr(services, "probe_known", probes)
     admin.ctx.db.execute(
         "INSERT INTO requests(ts,client,source,endpoint) VALUES(?,?,?,?)", (time.time(), "Media", "proxy", "/api/chat")
     )
     found = admin.get("/api/p/services/detect").json()["found"]
     names = [f["name"] for f in found]
-    assert "Ollama" in names and "AI worker (Gradio / Real-ESRGAN)" in names and "AI-verslag" in names
+    assert "Ollama" in names and "AI worker (Gradio)" in names and "AI-verslag" in names
     assert "jarvis" in names and "Port 9999" in names and "Media" in names
     assert not any("cron" in n for n in names) and "Port 8095" not in names and "Port 22" not in names
     ol = next(f for f in found if f["name"] == "Ollama")
@@ -257,3 +262,28 @@ def test_detect_suggest_and_add(admin, monkeypatch):
     names2 = [f["name"] for f in admin.get("/api/p/services/detect").json()["found"]]
     assert "Ollama" not in names2
     assert detect.listening_ports("/nonexistent") == set()
+    assert ol["purpose"]
+
+
+def test_detect_unit_matching_and_probes():
+    from lokaleai.plugins.detect import suggest, unit_matches
+
+    assert unit_matches("llama-server.service", ["llama-server"])
+    assert not unit_matches("ollama.service", ["llama-server", "llamacpp"])
+    assert unit_matches("comfyui.service", ["comfyui"])
+    # A port that does not answer on the known path is reported as an unknown port, not as vLLM.
+    found = suggest({8000}, ["ollama.service"], [], ["127.0.0.1", "192.168.1.5"], 8095, probes={8000: False})
+    names = [f["name"] for f in found]
+    assert "vLLM / OpenAI-compatible" not in names and "Port 8000" in names and "llama.cpp server" not in names
+    local = next(f for f in found if f["name"] == "127.0.0.1")
+    assert not local["remote"] and local["purpose"]
+
+
+def test_services_edit_and_forget(admin):
+    admin.post("/api/plugins/services/config", json={"services": [{"name": "A", "url": "http://127.0.0.1:9/"}]})
+    assert admin.post("/api/p/services/edit", json={"name": "A", "new_name": "ModLab", "purpose": "Forza"}).status_code == 200
+    s = admin.get("/api/p/services/status").json()["services"]
+    assert s[0]["name"] == "ModLab" and s[0]["purpose"] == "Forza"
+    assert admin.post("/api/p/services/edit", json={"name": "A"}).status_code == 404
+    assert admin.post("/api/p/services/forget", json={"name": "ModLab"}).status_code == 200
+    assert admin.get("/api/p/services/status").json()["services"] == []
