@@ -1,0 +1,217 @@
+import io
+import json
+import time
+import zipfile
+
+from lokaleai.plugins.gpu import current_slot, parse_gpus
+from lokaleai.plugins.models import split_name
+from lokaleai.plugins.usage import extract_tokens, parse_duration_ms, parse_gin
+
+
+def run(client, coro_fn, *args):
+    return client.portal.call(coro_fn, *args)
+
+
+def test_plugin_list_and_toggle(admin):
+    ids = [p["id"] for p in admin.get("/api/plugins").json()["plugins"]]
+    assert ids == ["ollama", "models", "gpu", "usage", "services"]
+    assert admin.post("/api/plugins/gpu/enabled", json={"enabled": False}).status_code == 200
+    assert admin.get("/api/p/gpu/status").status_code == 404
+    assert admin.post("/api/plugins/gpu/enabled", json={"enabled": True}).status_code == 200
+    assert admin.get("/api/p/gpu/status").status_code == 200
+
+
+def test_plugin_config_validation(admin):
+    assert admin.post("/api/plugins/gpu/config", json={"slots": "nope"}).status_code == 400
+    slots = [{"name": "A", "start": 0, "end": 15}]
+    assert admin.post("/api/plugins/gpu/config", json={"slots": slots, "unknown": 1}).status_code == 200
+    cfg = next(p for p in admin.get("/api/plugins").json()["plugins"] if p["id"] == "gpu")["config"]
+    assert cfg["slots"] == slots and "unknown" not in cfg
+
+
+def test_ollama_load_unload_needs_confirm(admin, fake_ollama):
+    assert admin.post("/api/p/ollama/load", json={"model": "qwen3:8b"}).status_code == 200
+    st = admin.get("/api/p/ollama/status").json()
+    assert st["reachable"] and [m["name"] for m in st["models"]] == ["qwen3:8b"]
+    assert admin.post("/api/p/ollama/unload", json={"model": "qwen3:8b", "confirm": "qwen"}).status_code == 400
+    assert admin.get("/api/p/ollama/status").json()["models"]
+    assert admin.post("/api/p/ollama/unload", json={"model": "qwen3:8b", "confirm": "qwen3:8b"}).status_code == 200
+    assert admin.get("/api/p/ollama/status").json()["models"] == []
+    actions = [a["action"] for a in admin.get("/api/audit").json()]
+    assert "model_unload" in actions and "model_load" in actions
+
+
+def test_ollama_collector_history(admin):
+    admin.post("/api/p/ollama/load", json={"model": "llama3.1:8b"})
+    p = admin.ctx.plugins.plugins["ollama"]
+    run(admin, p.collect, admin.ctx)
+    hist = admin.get("/api/p/ollama/history?hours=1").json()
+    assert "ollama.vram.llama3.1:8b" in hist
+    admin.post("/api/p/ollama/unload", json={"model": "llama3.1:8b", "confirm": "llama3.1:8b"})
+
+
+def test_models_list_pull_delete(admin):
+    d = admin.get("/api/p/models/list").json()
+    assert d["reachable"] and d["free"] > 0 and len(d["models"]) >= 3
+    assert admin.post("/api/p/models/pull", json={"model": "bad name!"}).status_code == 400
+    assert admin.post("/api/p/models/pull", json={"model": "tiny:1b"}).status_code == 200
+    for _ in range(50):
+        st = admin.get("/api/p/models/pulls").json().get("tiny:1b", {})
+        if st.get("status") in {"success", "error"}:
+            break
+        time.sleep(0.05)
+    assert st["status"] == "success" and st["total"] == 3000
+    assert any(m["name"] == "tiny:1b" for m in admin.get("/api/p/models/list").json()["models"])
+    assert admin.post("/api/p/models/delete", json={"model": "tiny:1b", "confirm": "nope"}).status_code == 400
+    assert admin.post("/api/p/models/delete", json={"model": "tiny:1b", "confirm": "tiny:1b"}).status_code == 200
+
+
+def test_models_delete_refuses_loaded(admin):
+    admin.post("/api/p/ollama/load", json={"model": "qwen3:8b"})
+    r = admin.post("/api/p/models/delete", json={"model": "qwen3:8b", "confirm": "qwen3:8b"})
+    assert r.status_code == 409
+    admin.post("/api/p/ollama/unload", json={"model": "qwen3:8b", "confirm": "qwen3:8b"})
+
+
+def test_split_name():
+    assert split_name("qwen3:8b") == ("library/qwen3", "8b")
+    assert split_name("user/m") == ("user/m", "latest")
+    assert split_name("hf.co/a/b:q4") is None
+
+
+def test_gpu_status_and_collect(admin):
+    admin.post("/api/plugins/gpu/config", json={"slots": [{"name": "X", "start": 0, "end": 60}]})
+    st = admin.get("/api/p/gpu/status").json()
+    assert st["available"] and st["gpus"][0]["mem_total"] == 8192
+    assert st["slot_now"]["name"] == "X"
+    assert st["processes"][0]["pid"] > 0
+    run(admin, admin.ctx.plugins.plugins["gpu"].collect, admin.ctx)
+    assert "gpu.0.mem" in admin.get("/api/p/gpu/history?hours=1").json()
+
+
+def test_gpu_parsers():
+    assert parse_gpus("0, u, RTX, 1, 2, 3, 4, [N/A], 5")[0]["power"] is None
+    assert current_slot([{"name": "a", "start": 0, "end": 15}], 20) is None
+    assert current_slot([{"bad": 1}], 1) is None
+
+
+def test_usage_log_collector(admin):
+    admin.post("/api/plugins/usage/config", json={"clients": {"10.0.0.5": "Media"}})
+    p = admin.ctx.plugins.plugins["usage"]
+    admin.ctx.db.set_setting("usage.log_since", time.time() - 120)
+    run(admin, p.collect, admin.ctx)
+    run(admin, p.collect, admin.ctx)  # second run must not double count
+    s = admin.get("/api/p/usage/summary?hours=1").json()
+    by = {x["client"]: x for x in s["clients"]}
+    assert by["Media"]["requests"] == 1 and by["10.0.0.6"]["requests"] == 1
+    assert "127.0.0.1" not in by  # /api/ps noise filtered
+    tl = admin.get("/api/p/usage/timeline?hours=1").json()
+    assert "Media" in tl["requests"]
+
+
+def test_usage_parsers():
+    ev = parse_gin('[GIN] 2026/12/13 - 18:00:00 | 200 |  1m2.5s |  10.1.2.3 | POST     "/api/chat"')
+    assert ev["ip"] == "10.1.2.3" and ev["duration_ms"] == 62500 and ev["path"] == "/api/chat"
+    assert parse_duration_ms("350.1ms") == 350.1
+    assert parse_duration_ms("120µs") == 0.12
+    assert extract_tokens('{"a":1}\n{"done":true,"prompt_eval_count":5,"eval_count":7}\n') == (5, 7)
+    assert extract_tokens('data: {"usage":{"prompt_tokens":3,"completion_tokens":4}}\ndata: [DONE]') == (3, 4)
+    assert extract_tokens("nothing") == (None, None)
+
+
+def test_metering_proxy(admin):
+    from fastapi.testclient import TestClient
+
+    from lokaleai.plugins.usage import build_proxy
+
+    proxy = build_proxy(admin.ctx, admin.ctx.plugins.plugins["usage"])
+    with TestClient(proxy) as pc:
+        r = pc.post(
+            "/api/chat",
+            json={"model": "qwen3:8b", "messages": [{"role": "user", "content": "hoi"}]},
+            headers={"X-Client-Name": "ModLab"},
+        )
+        assert r.status_code == 200 and '"eval_count": 34' in r.text
+        r = pc.post("/api/generate", json={"model": "llama3.1:8b", "prompt": "x", "stream": False})
+        assert r.json()["response"] == "Hallo"
+        assert pc.get("/api/tags").status_code == 200
+    s = admin.get("/api/p/usage/summary?hours=1").json()
+    by = {x["client"]: x for x in s["clients"]}
+    assert by["ModLab"]["tokens_in"] == 12 and by["ModLab"]["tokens_out"] == 34
+    assert by["ModLab"]["models"] == ["qwen3:8b"]
+    assert len(s["clients"]) == 2  # GET /api/tags is not counted
+    st = admin.get("/api/p/ollama/status").json()
+    used = {m["name"]: m["used_by"] for m in st["models"]}
+    assert used["qwen3:8b"] == ["ModLab"]
+    for m in list(used):
+        admin.post("/api/p/ollama/unload", json={"model": m, "confirm": m})
+
+
+def test_services(admin):
+    url = admin.ctx.settings.ollama_url + "/api/version"
+    admin.post(
+        "/api/plugins/services/config",
+        json={"services": [{"name": "Ollama", "url": url}, {"name": "Dood", "url": "http://127.0.0.1:9/"}]},
+    )
+    run(admin, admin.ctx.plugins.plugins["services"].collect, admin.ctx)
+    s = {x["name"]: x for x in admin.get("/api/p/services/status").json()["services"]}
+    assert s["Ollama"]["up"] and s["Ollama"]["uptime"] == 100.0
+    assert not s["Dood"]["up"]
+
+
+def test_external_plugin_install_disabled(admin):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("manifest.json", json.dumps({"id": "hello"}))
+        z.writestr("plugin.py", "")
+    r = admin.post("/api/plugins/install", files={"file": ("p.zip", buf.getvalue())})
+    assert r.status_code == 403
+
+
+def test_external_plugin_install_and_load(admin, settings):
+    from lokaleai.main import create_app
+
+    admin.ctx.settings.allow_external_plugins = True
+    bad = io.BytesIO()
+    with zipfile.ZipFile(bad, "w") as z:
+        z.writestr("manifest.json", json.dumps({"id": "hello"}))
+        z.writestr("../evil.py", "")
+        z.writestr("plugin.py", "")
+    assert admin.post("/api/plugins/install", files={"file": ("p.zip", bad.getvalue())}).status_code == 400
+    buf = io.BytesIO()
+    code = (
+        "from fastapi import APIRouter\nfrom lokaleai.plugins import Plugin\n"
+        "class P(Plugin):\n    id='hello'\n    name={'en':'Hello'}\n"
+        "    def router(self):\n        r=APIRouter()\n        r.get('/hi')(lambda: {'hi': 1})\n        return r\n"
+        "PLUGIN=P()\n"
+    )
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("manifest.json", json.dumps({"id": "hello"}))
+        z.writestr("plugin.py", code)
+        z.writestr("ui.js", "export default {render(){}}")
+    r = admin.post("/api/plugins/install", files={"file": ("p.zip", buf.getvalue())})
+    assert r.status_code == 200 and r.json()["restart_required"]
+    settings.allow_external_plugins = True
+    app2 = create_app(settings, start_background=False)
+    assert "hello" in app2.state.ctx.plugins.plugins
+
+
+def test_about_and_cf_block(admin):
+    a = admin.get("/api/about").json()
+    assert a["version"] and a["update_available"] is False
+    assert admin.post("/api/about/update").status_code == 400
+    admin.ctx.settings.update_repo = "owner/repo"
+    admin.ctx.settings.managed_by = "clusterforge"
+    assert admin.post("/api/about/update").status_code == 409
+    admin.ctx.settings.managed_by = ""
+    assert admin.post("/api/about/update").status_code == 200
+    assert admin.ctx.settings.update_trigger.exists()
+
+
+def test_static_and_headers(client):
+    r = client.get("/")
+    assert r.status_code == 200 and "Lokale AI" in r.text
+    assert "default-src 'self'" in r.headers["content-security-policy"]
+    assert client.get("/i18n/nl.json").json()["overview"] == "Overzicht"
+    for pid in ["ollama", "models", "gpu", "usage", "services"]:
+        assert client.get(f"/plugins/{pid}.js").status_code == 200

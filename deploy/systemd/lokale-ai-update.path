@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch for update requests from the Lokale AI web interface
+
+[Path]
+PathExists=/var/lib/lokale-ai/update.request
+Unit=lokale-ai-update.service
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,59 @@
+// Model library: list, download with size estimate, delete with typed confirmation.
+async function list(el, c) {
+  const d = await c.api('/list');
+  if (!d.reachable) { el.innerHTML = `<p><span class="dot bad"></span>Ollama ✗</p>`; return d; }
+  let html = `<div class="stats"><div class="stat"><div class="v">${d.models.length}</div><div class="l">${c.esc(c.t('library'))}</div></div><div class="stat"><div class="v">${c.fmt.bytes(d.total)}</div><div class="l">${c.esc(c.t('size'))}</div></div><div class="stat"><div class="v">${d.free == null ? c.esc(c.t('unknown')) : c.fmt.bytes(d.free)}</div><div class="l">${c.esc(c.t('free'))}</div></div></div>`;
+  html += `<table><tr><th>Model</th><th>${c.esc(c.t('params'))}</th><th>${c.esc(c.t('quant'))}</th><th class="num">${c.esc(c.t('size'))}</th><th>${c.esc(c.t('last_used'))}</th><th></th></tr>`;
+  for (const m of d.models) {
+    html += `<tr><td>${c.esc(m.name)}<div class="muted">${c.esc(m.family || '')}</div></td><td>${c.esc(m.parameter_size || '–')}</td><td>${c.esc(m.quantization_level || '–')}</td><td class="num">${c.fmt.bytes(m.size)}</td><td>${m.last_used ? `${c.esc(m.last_used.client)} <span class="muted">${c.esc(c.fmt.ago(m.last_used.ts))}</span>` : '–'}</td><td>${c.isAdmin ? `<button class="danger" data-del="${c.esc(m.name)}">${c.esc(c.t('delete'))}</button>` : ''}</td></tr>`;
+  }
+  el.innerHTML = html + '</table>';
+  el.querySelectorAll('[data-del]').forEach((b) => (b.onclick = async () => {
+    const name = b.dataset.del;
+    if (!(await c.confirmTyped(c.t('delete_confirm'), name))) return;
+    try { await c.api('/delete', { body: { model: name, confirm: name } }); c.toast(`${name} ✓`); list(el, c); } catch (e) { c.toast(c.errText(e)); }
+  }));
+  return d;
+}
+
+async function pulls(el, c) {
+  const p = await c.api('/pulls');
+  const items = Object.entries(p);
+  if (!items.length) { el.innerHTML = ''; return false; }
+  let busy = false;
+  el.innerHTML = `<h2>${c.esc(c.t('progress'))}</h2>` + items.map(([m, s]) => {
+    const pct = s.total ? Math.round((s.completed / s.total) * 100) : 0;
+    if (!['success', 'error'].includes(s.status)) busy = true;
+    return `<div class="row"><strong>${c.esc(m)}</strong><span class="muted">${c.esc(s.status)}${s.error ? ': ' + c.esc(s.error) : ''}</span><span class="spacer"></span><span>${s.total ? `${c.fmt.bytes(s.completed)} / ${c.fmt.bytes(s.total)}` : ''}</span></div><div class="bar"><div data-pct="${pct}"></div></div>`;
+  }).join('');
+  el.querySelectorAll('[data-pct]').forEach((b) => (b.style.width = b.dataset.pct + '%'));
+  return busy;
+}
+
+export default {
+  async overview(el, c) {
+    const d = await c.api('/list');
+    el.innerHTML = d.reachable ? `<div class="stats"><div class="stat"><div class="v">${d.models.length}</div><div class="l">${c.esc(c.t('library'))}</div></div><div class="stat"><div class="v">${c.fmt.bytes(d.total)}</div><div class="l">${c.esc(c.t('size'))}</div></div><div class="stat"><div class="v">${d.free == null ? '–' : c.fmt.bytes(d.free)}</div><div class="l">${c.esc(c.t('free'))}</div></div></div>` : '<p><span class="dot bad"></span>Ollama ✗</p>';
+  },
+  async render(root, c) {
+    root.innerHTML = `${c.isAdmin ? `<div class="card" id="pull"></div>` : ''}<div class="card" id="prog"></div><div class="card" id="lib"></div>`;
+    const lib = root.querySelector('#lib');
+    const prog = root.querySelector('#prog');
+    await list(lib, c);
+    const tick = async () => { const busy = await pulls(prog, c); prog.hidden = !prog.innerHTML; if (!busy && prog.dataset.busy === '1') list(lib, c); prog.dataset.busy = busy ? '1' : '0'; };
+    await tick(); c.every(2000, () => tick().catch(() => {}));
+    if (!c.isAdmin) return;
+    const box = root.querySelector('#pull');
+    box.innerHTML = `<h2>${c.esc(c.t('pull'))}</h2><form class="row"><input name="m" placeholder="${c.esc(c.t('pull_hint'))}" required size="32"><button type="button" id="est">${c.esc(c.t('estimate'))}</button><button class="primary" disabled>${c.esc(c.t('pull_start'))}</button></form><p id="estout" class="muted"></p>`;
+    const form = box.querySelector('form'); const go = form.querySelector('.primary'); const out = box.querySelector('#estout');
+    form.m.oninput = () => { go.disabled = true; out.textContent = ''; };
+    box.querySelector('#est').onclick = async () => {
+      try {
+        const e = await c.api('/estimate', { body: { model: form.m.value.trim() } });
+        out.textContent = `${c.t('est_size')}: ${e.size == null ? c.t('unknown') : c.fmt.bytes(e.size)} · ${c.t('free')}: ${e.free == null ? c.t('unknown') : c.fmt.bytes(e.free)}${e.fits === false ? ' · ⚠ ' + c.t('not_enough') : ''}`;
+        go.disabled = e.fits === false;
+      } catch (err) { out.textContent = c.errText(err); }
+    };
+    form.onsubmit = async (e) => { e.preventDefault(); try { await c.api('/pull', { body: { model: form.m.value.trim() } }); go.disabled = true; tick(); } catch (err) { c.toast(c.errText(err)); } };
+  },
+};

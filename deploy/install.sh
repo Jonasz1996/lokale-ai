@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# Lokale AI installer. Run as root from an unpacked release bundle:
+#   sudo ./deploy/install.sh            # new install or update to this bundle
+#   sudo ./deploy/install.sh --terug    # roll back to the previous version (alias: --rollback)
+#   sudo ./deploy/install.sh --port 8095 --managed-by clusterforge
+# Works offline: all Python wheels ship in wheels/. Does not touch Ollama or other services.
+set -euo pipefail
+
+PREFIX=/opt/lokale-ai
+DATA=/var/lib/lokale-ai
+ENVF=/etc/lokale-ai.env
+SVC_USER=lokaleai
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PORT=""
+MANAGED=""
+ACTION=install
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --terug|--rollback) ACTION=rollback ;;
+    --port) PORT="$2"; shift ;;
+    --managed-by) MANAGED="$2"; shift ;;
+    -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+say() { printf '\033[1;34m[lokale-ai]\033[0m %s\n' "$*"; }
+die() { printf '\033[1;31m[lokale-ai]\033[0m %s\n' "$*" >&2; exit 1; }
+[[ $EUID -eq 0 ]] || die "Run as root."
+
+health() {
+  local port
+  port="$(grep -E '^LAI_PORT=' "$ENVF" | cut -d= -f2)"
+  for _ in $(seq 1 30); do
+    if curl -fsS "http://127.0.0.1:${port:-8095}/healthz" >/dev/null 2>&1; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
+start_service() {
+  systemctl daemon-reload
+  systemctl enable lokale-ai.service lokale-ai-update.path >/dev/null 2>&1 || true
+  systemctl restart lokale-ai.service
+  systemctl restart lokale-ai-update.path || true
+  if ! health; then
+    # Some containers (unprivileged LXC without nesting) refuse systemd sandboxing (status 226/NAMESPACE).
+    if systemctl status lokale-ai.service 2>/dev/null | grep -q "226/NAMESPACE"; then
+      say "Container refuses sandboxing; using a lighter unit (drop-in)."
+      mkdir -p /etc/systemd/system/lokale-ai.service.d
+      cat > /etc/systemd/system/lokale-ai.service.d/10-container.conf <<'EOF'
+[Service]
+ProtectSystem=no
+ProtectHome=no
+PrivateTmp=no
+ProtectKernelTunables=no
+ProtectKernelModules=no
+ProtectControlGroups=no
+EOF
+      systemctl daemon-reload
+      systemctl restart lokale-ai.service
+      health || return 1
+    else
+      return 1
+    fi
+  fi
+}
+
+if [[ $ACTION == rollback ]]; then
+  [[ -L $PREFIX/previous ]] || die "No previous version to roll back to."
+  prev="$(readlink -f "$PREFIX/previous")"
+  cur="$(readlink -f "$PREFIX/current")"
+  say "Rolling back $(basename "$cur") -> $(basename "$prev")"
+  latest_backup="$(ls -1d "$DATA"/backups/* 2>/dev/null | tail -1 || true)"
+  systemctl stop lokale-ai.service || true
+  if [[ -n $latest_backup && -f $latest_backup/lokaleai.db ]]; then
+    cp -a "$latest_backup/lokaleai.db" "$DATA/lokaleai.db"
+    say "Database restored from $latest_backup"
+  fi
+  ln -sfn "$prev" "$PREFIX/current"
+  ln -sfn "$cur" "$PREFIX/previous"
+  start_service || die "Service did not come up after rollback. See: journalctl -u lokale-ai -n 50"
+  say "Rolled back."
+  exit 0
+fi
+
+# ------------------------------------------------------------------ install --
+PY="$(command -v python3 || true)"
+[[ -n $PY ]] || die "python3 not found."
+"$PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' || die "Python 3.11 or newer needed."
+"$PY" -c 'import venv, ensurepip' 2>/dev/null || die "python3-venv missing (Debian/Ubuntu: apt install python3-venv)."
+command -v curl >/dev/null || die "curl not found."
+
+VERSION="$("$PY" -c "import re,sys;print(re.search(r'__version__ = \"([^\"]+)\"', open(sys.argv[1]).read()).group(1))" "$HERE/lokaleai/__init__.py")"
+REL="$PREFIX/releases/$VERSION-$(date +%Y%m%d%H%M%S)"
+say "Installing Lokale AI $VERSION into $REL"
+
+id "$SVC_USER" >/dev/null 2>&1 || useradd --system --home-dir "$DATA" --shell /usr/sbin/nologin "$SVC_USER"
+getent group systemd-journal >/dev/null && usermod -aG systemd-journal "$SVC_USER" || true
+install -d -o "$SVC_USER" -g "$SVC_USER" -m 0750 "$DATA"
+install -d -m 0755 "$PREFIX/releases"
+
+# Back up the database before touching anything.
+if [[ -f $DATA/lokaleai.db ]]; then
+  B="$DATA/backups/$(date +%Y%m%d-%H%M%S)"
+  install -d -o "$SVC_USER" -g "$SVC_USER" -m 0750 "$B"
+  "$PY" - "$DATA/lokaleai.db" "$B/lokaleai.db" <<'EOF'
+import sqlite3, sys
+src = sqlite3.connect(sys.argv[1]); dst = sqlite3.connect(sys.argv[2]); src.backup(dst); dst.close(); src.close()
+EOF
+  chown "$SVC_USER:$SVC_USER" "$B/lokaleai.db"
+  ls -1d "$DATA"/backups/* | head -n -5 | xargs -r rm -rf
+  say "Database backup: $B"
+fi
+
+mkdir -p "$REL"
+"$PY" -m venv "$REL/venv"
+if [[ -d $HERE/wheels ]]; then
+  "$REL/venv/bin/pip" install --quiet --no-index --find-links "$HERE/wheels" lokale-ai
+else
+  "$REL/venv/bin/pip" install --quiet "$HERE"
+fi
+cp -a "$HERE/deploy" "$REL/deploy"
+chmod 0755 "$REL/deploy/"*.sh
+
+# Environment file: create once, keep user changes on updates.
+FIRST=0
+if [[ ! -f $ENVF ]]; then
+  FIRST=1
+  install -m 0640 -o root -g "$SVC_USER" "$HERE/deploy/lokale-ai.env.example" "$ENVF"
+  for d in /usr/share/ollama/.ollama/models /var/lib/ollama/models /root/.ollama/models; do
+    if [[ -d $d ]]; then sed -i "s|^LAI_OLLAMA_MODELS_DIR=.*|LAI_OLLAMA_MODELS_DIR=$d|" "$ENVF"; break; fi
+  done
+fi
+[[ -n $PORT ]] && sed -i "s|^LAI_PORT=.*|LAI_PORT=$PORT|" "$ENVF"
+[[ -n $MANAGED ]] && sed -i "s|^LAI_MANAGED_BY=.*|LAI_MANAGED_BY=$MANAGED|" "$ENVF"
+
+ADMIN_PW=""
+if [[ $FIRST == 1 ]]; then
+  ADMIN_PW="$("$PY" -c 'import secrets;print(secrets.token_urlsafe(18))')"
+  printf 'LAI_ADMIN_USER=admin\nLAI_ADMIN_PASSWORD=%s\n' "$ADMIN_PW" >> "$ENVF"
+fi
+
+# Host firewall: if ufw is active, allow the web port from private networks only (once).
+if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+  LPORT="$(grep -E '^LAI_PORT=' "$ENVF" | cut -d= -f2)"
+  if ! ufw status | grep -qE "^${LPORT:-8095}/tcp .*ALLOW"; then
+    for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
+      ufw allow proto tcp from "$net" to any port "${LPORT:-8095}" comment lokale-ai >/dev/null
+    done
+    say "ufw: port ${LPORT:-8095}/tcp opened for private networks."
+  fi
+fi
+
+install -m 0644 "$HERE/deploy/systemd/"lokale-ai.service "$HERE/deploy/systemd/"lokale-ai-update.{path,service} /etc/systemd/system/
+[[ -L $PREFIX/current ]] && ln -sfn "$(readlink -f "$PREFIX/current")" "$PREFIX/previous"
+ln -sfn "$REL" "$PREFIX/current"
+
+if ! start_service; then
+  say "New version did not come up. Rolling back."
+  if [[ -L $PREFIX/previous ]]; then
+    ln -sfn "$(readlink -f "$PREFIX/previous")" "$PREFIX/current"
+    start_service || true
+  fi
+  die "Install failed. See: journalctl -u lokale-ai -n 50"
+fi
+
+if [[ -n $ADMIN_PW ]]; then
+  # Bootstrap account exists now; drop the password from the env file.
+  sed -i '/^LAI_ADMIN_USER=/d;/^LAI_ADMIN_PASSWORD=/d' "$ENVF"
+  umask 077
+  printf 'user: admin\npassword: %s\n' "$ADMIN_PW" > /root/lokale-ai-admin.txt
+  say "First admin: user 'admin', password in /root/lokale-ai-admin.txt (set up MFA and change it after login)."
+fi
+
+# Keep the last 3 releases.
+ls -1d "$PREFIX"/releases/* | head -n -3 | while read -r old; do
+  [[ "$(readlink -f "$PREFIX/current")" == "$old" || "$(readlink -f "$PREFIX/previous" 2>/dev/null)" == "$old" ]] || rm -rf "$old"
+done
+say "Lokale AI $VERSION is running on port $(grep -E '^LAI_PORT=' "$ENVF" | cut -d= -f2)."

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Fake nvidia-smi for tests and demos.
+case "$1" in
+  --query-gpu=*) echo "0, GPU-aaaa, NVIDIA GeForce RTX 3060 Ti, 5120, 8192, 37, 54, 88.50, 200.00" ;;
+  --query-compute-apps=*) echo "GPU-aaaa, $$, /usr/local/bin/ollama, 4900" ;;
+  *) exit 1 ;;
+esac
