@@ -32,10 +32,17 @@ def split_name(model: str) -> tuple[str, str] | None:
 
 
 def disk_free(c: Context) -> int | None:
+    """Free bytes on the filesystem holding the models. The models dir itself may not be readable
+    for our user (Ollama's home is often 0700), so fall back to the nearest readable parent."""
     d = c.settings.ollama_models_dir
-    if not d or not Path(d).exists():
+    if not d:
         return None
-    return shutil.disk_usage(d).free
+    for p in (Path(d), *Path(d).parents):
+        try:
+            return shutil.disk_usage(p).free
+        except OSError:
+            continue
+    return None
 
 
 class ModelIn(BaseModel):

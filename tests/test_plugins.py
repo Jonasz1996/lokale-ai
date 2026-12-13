@@ -215,3 +215,17 @@ def test_static_and_headers(client):
     assert client.get("/i18n/nl.json").json()["overview"] == "Overzicht"
     for pid in ["ollama", "models", "gpu", "usage", "services"]:
         assert client.get(f"/plugins/{pid}.js").status_code == 200
+
+
+def test_disk_free_unreadable_dir(admin, tmp_path):
+    from lokaleai.plugins.models import disk_free
+
+    locked = tmp_path / "locked"
+    (locked / "models").mkdir(parents=True)
+    locked.chmod(0)
+    try:
+        admin.ctx.settings.ollama_models_dir = str(locked / "models")
+        assert disk_free(admin.ctx) > 0
+        assert admin.get("/api/p/models/list").status_code == 200
+    finally:
+        locked.chmod(0o755)

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1
+
+- Model library no longer fails when Ollama's model folder is not readable for the service user.
+- OIDC works with public clients (PKCE, no secret).
+- Installer opens the web port in an active ufw for private networks.
+- Login page no longer shows an empty sidebar.
+
 ## 0.1.0 (unreleased)
 
 First version: core (local login + TOTP, optional OIDC linking, roles, audit log, EN/NL, About &
