@@ -262,7 +262,7 @@ class ServicesPlugin(Plugin):
         "en": {
             "none": "No services configured yet.",
             "detect": "Find services",
-            "detect_hint": "Looks at listening ports, running systemd services, GPU processes and Ollama clients. Read-only.",
+            "detect_hint": "Looks at listening ports, running systemd services and GPU processes. Read-only.",
             "found": "Found",
             "add_selected": "Add selected",
             "nothing_found": "Nothing new found.",
@@ -293,7 +293,7 @@ class ServicesPlugin(Plugin):
         "nl": {
             "none": "Nog geen diensten ingesteld.",
             "detect": "Diensten zoeken",
-            "detect_hint": "Kijkt naar open poorten, systemd-diensten, GPU-processen en Ollama-clients. Alleen lezen.",
+            "detect_hint": "Kijkt naar open poorten, systemd-diensten en GPU-processen. Alleen lezen.",
             "found": "Gevonden",
             "add_selected": "Geselecteerde toevoegen",
             "nothing_found": "Niets nieuws gevonden.",

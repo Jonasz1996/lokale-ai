@@ -1,5 +1,7 @@
 # ClusterForge role: Lokale AI
 
+*[Nederlands](clusterforge.nl.md)*
+
 Specification for a ClusterForge (CF) role/package that installs, configures, updates and backs up
 Lokale AI on one host. Lokale AI is a **single-instance** app (SQLite, talks to the local Ollama and
 GPU), so the role targets one host, not a cluster with a VIP. It must keep working on its own when
@@ -24,7 +26,7 @@ GitHub release of `Jonasz1996/lokale-ai` (public repo), tag `v<version>`:
   (source + wheels for Python 3.11-3.13 on x86_64 and aarch64)
 * Container image `ghcr.io/jonasz1996/lokale-ai:v<version>` (no root helper/catalog inside a container)
 
-The role pins a version (spec parameter `version`, e.g. `0.2.2`), never `latest`.
+The role pins a version (spec parameter `version`, e.g. `0.3.3`), never `latest`.
 
 ## Spec parameters (suggested)
 
@@ -39,6 +41,8 @@ The role pins a version (spec parameter `version`, e.g. `0.2.2`), never `latest`
 | `proxy_enabled` | `false` | `LAI_PROXY_ENABLED` (metering proxy on `LAI_PROXY_PORT`, 11435) |
 | `models_dir` | auto | `LAI_OLLAMA_MODELS_DIR` |
 | `manage_firewall` | `true` | without it the role passes `--no-firewall` |
+| `hsts` | `false` | `LAI_HSTS=1` only when the app itself is served over HTTPS without a proxy that sets HSTS |
+| `admin_user` | `admin` | `--admin-user` (first install only) |
 
 Secrets go into `/etc/lokale-ai.env` (root:lokaleai, 0640) through `--set`; they never appear in
 the UI, the API or the audit log.
@@ -46,7 +50,7 @@ the UI, the API or the audit log.
 ## Install and update (same command)
 
 ```bash
-V=0.2.2
+V=0.3.3
 cd /tmp && curl -fsSLO https://github.com/Jonasz1996/lokale-ai/releases/download/v$V/lokale-ai-bundle-$V.tar.gz \
   && curl -fsSLO https://github.com/Jonasz1996/lokale-ai/releases/download/v$V/lokale-ai-bundle-$V.tar.gz.sha256 \
   && sha256sum -c lokale-ai-bundle-$V.tar.gz.sha256 && tar xzf lokale-ai-bundle-$V.tar.gz

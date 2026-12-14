@@ -40,6 +40,7 @@ class Settings:
     collect_interval: int = field(default_factory=lambda: _int("LAI_COLLECT_INTERVAL", 15))
     retention_days: int = field(default_factory=lambda: _int("LAI_RETENTION_DAYS", 30))
     secure_cookies: bool = field(default_factory=lambda: _bool("LAI_SECURE_COOKIES", False))
+    hsts: bool = field(default_factory=lambda: _bool("LAI_HSTS", False))
     session_hours: int = field(default_factory=lambda: _int("LAI_SESSION_HOURS", 12))
     # Bootstrap admin (only used while there are no users yet).
     admin_user: str = field(default_factory=lambda: os.environ.get("LAI_ADMIN_USER", ""))

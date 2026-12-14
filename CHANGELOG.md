@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.3
+
+- Security headers sent by the app itself, also without a reverse proxy: stricter CSP (`object-src 'none'`, `base-uri 'none'`, `form-action 'self'`), Permissions-Policy, Cross-Origin-Opener/Resource-Policy. HSTS optional with `LAI_HSTS=1` (off by default because a proxy such as NPM sets it).
+- Fully bilingual EN/NL: every error code from the API has an English and Dutch message (was shown as a raw code), validation and network errors are translated, the "Name" column in Services is translated. A test keeps error codes and translations in step.
+- Dutch documentation: README.nl.md complete (Docker, plugins, development), docs/clusterforge.nl.md, docs/plugins.nl.md, SECURITY.md in both languages.
+
 ## 0.3.2
 
 Bugfixes from the production web check:

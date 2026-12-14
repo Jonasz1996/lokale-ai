@@ -1,0 +1,113 @@
+# ClusterForge-rol: Lokale AI
+
+*[English](clusterforge.md)*
+
+Specificatie voor een ClusterForge-rol (CF) of -pakket dat Lokale AI op één host installeert,
+instelt, bijwerkt en back-upt. Lokale AI is een app met **één instantie** (SQLite, praat met de
+lokale Ollama en GPU), dus de rol richt zich op één host, niet op een cluster met een VIP. De app moet
+zelfstandig blijven werken als ClusterForge plat ligt: CF voert alleen de stappen hieronder uit, niets
+hangt tijdens het draaien van CF af.
+
+## Doelhost
+
+| Vereiste | Waarom |
+|---|---|
+| Debian 12/13 of Ubuntu 22.04+ (LXC of VM), systemd | service-units |
+| `python3` >= 3.11 met `python3-venv`, `curl` | de installer bouwt een venv uit meegeleverde wheels |
+| Ollama op dezelfde host (`http://127.0.0.1:11434`) | waar de app over gaat |
+| `nvidia-smi` (optioneel) | GPU-plugin |
+| Docker + compose-plugin (optioneel) | alleen voor diensten die je vanuit de app-catalogus installeert |
+| Uitgaand internet (optioneel) | niet nodig: de bundel werkt offline. Alleen de Modelbibliotheek heeft registry.ollama.ai nodig |
+
+## Artefact
+
+GitHub-release van `Jonasz1996/lokale-ai` (publieke repo), tag `v<versie>`:
+
+* `lokale-ai-bundle-<versie>.tar.gz` + `lokale-ai-bundle-<versie>.tar.gz.sha256`
+  (broncode + wheels voor Python 3.11-3.13 op x86_64 en aarch64)
+* Container-image `ghcr.io/jonasz1996/lokale-ai:v<versie>` (zonder root-helper/catalogus in een container)
+
+De rol pint een versie (spec-parameter `version`, bv. `0.3.3`), nooit `latest`.
+
+## Spec-parameters (voorstel)
+
+| Parameter | Standaard | Wordt |
+|---|---|---|
+| `version` | laatst geteste | release-tag |
+| `port` | `8095` | `--port` / `LAI_PORT` |
+| `public_url` | leeg | `LAI_PUBLIC_URL` (bv. `https://lokaleai.example`) |
+| `secure_cookies` | `false` | `LAI_SECURE_COOKIES=1` als de app alleen via HTTPS bereikbaar is |
+| `oidc_issuer`, `oidc_client_id` | leeg | `LAI_OIDC_ISSUER`, `LAI_OIDC_CLIENT_ID` (public client, PKCE) |
+| `oidc_client_secret` | leeg, **geheim** | `LAI_OIDC_CLIENT_SECRET` (alleen voor confidential clients) |
+| `proxy_enabled` | `false` | `LAI_PROXY_ENABLED` (meetproxy op `LAI_PROXY_PORT`, 11435) |
+| `models_dir` | automatisch | `LAI_OLLAMA_MODELS_DIR` |
+| `manage_firewall` | `true` | zonder geeft de rol `--no-firewall` mee |
+| `hsts` | `false` | `LAI_HSTS=1` alleen als de app zelf via HTTPS draait zonder proxy die HSTS zet |
+| `admin_user` | `admin` | `--admin-user` (alleen bij de eerste installatie) |
+
+Geheimen gaan via `--set` naar `/etc/lokale-ai.env` (root:lokaleai, 0640); ze verschijnen nooit in de
+interface, de API of het auditlog.
+
+## Installeren en bijwerken (zelfde commando)
+
+```bash
+V=0.3.3
+cd /tmp && curl -fsSLO https://github.com/Jonasz1996/lokale-ai/releases/download/v$V/lokale-ai-bundle-$V.tar.gz \
+  && curl -fsSLO https://github.com/Jonasz1996/lokale-ai/releases/download/v$V/lokale-ai-bundle-$V.tar.gz.sha256 \
+  && sha256sum -c lokale-ai-bundle-$V.tar.gz.sha256 && tar xzf lokale-ai-bundle-$V.tar.gz
+/tmp/lokale-ai-$V/deploy/install.sh --managed-by clusterforge --port 8095 \
+  --set LAI_PUBLIC_URL=https://lokaleai.example --set LAI_OIDC_ISSUER=... --set LAI_OIDC_CLIENT_ID=lokale-ai
+```
+
+(of, met internet: `deploy/get.sh --version $V --managed-by clusterforge ...`, dat downloaden,
+checksum en installeren in één keer doet).
+
+Wat `install.sh` doet, idempotent:
+
+1. Online SQLite-back-up naar `/var/lib/lokale-ai/backups/<tijdstempel>/` (houdt er 5).
+2. Nieuwe release in `/opt/lokale-ai/releases/<versie>-<tijdstempel>/` (houdt er 3), symlinks `current` / `previous`.
+3. Units `lokale-ai.service` (gebruiker `lokaleai`, gesandboxed), `lokale-ai-helper.service` (root-helper,
+   unix-socket `/run/lokale-ai-helper/helper.sock`), `lokale-ai-update.path` (zelfupdate, doet niets als CF beheert).
+4. Opent de poort in een actieve ufw voor privénetwerken (overslaan met `--no-firewall`).
+5. Wacht tot 30 s op `/healthz`; komt de app niet op, dan **zet hij automatisch terug** en stopt met een foutcode.
+
+`--managed-by clusterforge` zet `LAI_MANAGED_BY=clusterforge`: de zelfupdateknop in *Over & updates*
+wordt vervangen door "beheerd door ClusterForge".
+
+Alleen bij de eerste installatie: het eerste beheerderswachtwoord komt in `/root/lokale-ai-admin.txt`
+(0600). De rol mag het **niet** tonen of ophalen; de eigenaar leest het op de host, meldt aan en stelt
+MFA in.
+
+## Gezondheid
+
+`GET http://127.0.0.1:<poort>/healthz` → `200 {"ok": true, "version": "x.y.z"}`. Gebruik dit als
+gezondheidspoort na installeren/bijwerken en voor monitoring. `systemctl is-active lokale-ai lokale-ai-helper`.
+
+## Terugzetten en verwijderen
+
+* Terugzetten (release + database): `/opt/lokale-ai/current/deploy/install.sh --terug`
+* Verwijderen, gegevens houden: `/opt/lokale-ai/current/deploy/install.sh --verwijder`
+* Alles verwijderen: `... --verwijder --purge`
+
+## Back-up (CF-back-upintegratie)
+
+| Pad | Wat | Hoe |
+|---|---|---|
+| `/var/lib/lokale-ai/lokaleai.db` | gebruikers, instellingen, geschiedenis | `sqlite3 lokaleai.db ".backup /doel/lokaleai.db"` (online, veilig terwijl de app draait) |
+| `/etc/lokale-ai.env` | instellingen + geheimen | bestand kopiëren (0640 houden) |
+| `/var/lib/lokale-ai-services/` | catalogusdiensten (compose + `.env` met sleutels, 0600) | bestanden kopiëren; Docker-volumes `lai-<id>_*` bevatten hun gegevens |
+
+Terugzetten: installeer dezelfde versie, stop `lokale-ai`, zet de drie paden terug, start.
+
+## Monitoring (Zabbix / ntfy)
+
+* HTTP-check op `/healthz` (verwacht `"ok": true`), alarm na 2 mislukkingen.
+* Units `lokale-ai` en `lokale-ai-helper` actief.
+* Optioneel: Ollama `GET /api/version`.
+
+## Wat de rol niet mag doen
+
+* Docker of Ollama herstarten, of andere apps op de host aanraken (de beschermde lijst in de app houdt
+  de app zelf weg van bv. pentest- en AI-verslagdiensten).
+* Modellen ontladen of verwijderen.
+* Geheimen of het eerste beheerderswachtwoord tonen in joblogs.
