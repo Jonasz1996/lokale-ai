@@ -5,6 +5,7 @@
 #   sudo ./deploy/install.sh --port 8095 --managed-by clusterforge
 #   sudo ./deploy/install.sh --set LAI_OIDC_ISSUER=https://... --set LAI_PUBLIC_URL=https://...
 #   sudo ./deploy/install.sh --no-firewall          # leave ufw alone (e.g. when ClusterForge manages it)
+#   sudo ./deploy/install.sh --with-ollama          # also install Ollama (official installer, needs internet)
 #   sudo ./deploy/install.sh --admin-user jonas     # name of the first admin (new installs only; default admin)
 #   sudo ./deploy/install.sh --verwijder [--purge]  # remove (alias --uninstall); --purge also deletes data
 # Works offline: all Python wheels ship in wheels/. Does not touch Ollama or other services.
@@ -21,6 +22,7 @@ ACTION=install
 FIREWALL=1
 PURGE=0
 ADMIN_USER=admin
+WITH_OLLAMA=0
 SETS=()
 
 while [[ $# -gt 0 ]]; do
@@ -31,9 +33,10 @@ while [[ $# -gt 0 ]]; do
     --set) SETS+=("$2"); shift ;;
     --no-firewall) FIREWALL=0 ;;
     --admin-user) ADMIN_USER="$2"; shift ;;
+    --with-ollama) WITH_OLLAMA=1 ;;
     --verwijder|--uninstall) ACTION=uninstall ;;
     --purge) PURGE=1 ;;
-    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -126,11 +129,22 @@ if [[ $ACTION == rollback ]]; then
 fi
 
 # ------------------------------------------------------------------ install --
+# Missing base packages on a bare Debian/Ubuntu: install them with apt (needs a package mirror).
+NEED=()
+command -v python3 >/dev/null || NEED+=(python3)
+python3 -c 'import venv, ensurepip' 2>/dev/null || NEED+=(python3-venv)
+command -v curl >/dev/null || NEED+=(curl)
+if ((${#NEED[@]})); then
+  command -v apt-get >/dev/null || die "Missing: ${NEED[*]}. Install them and run this again."
+  say "Installing missing packages: ${NEED[*]}"
+  DEBIAN_FRONTEND=noninteractive apt-get update -q >/dev/null \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y -q "${NEED[@]}" >/dev/null \
+    || die "apt-get install ${NEED[*]} failed. Install them by hand and run this again."
+fi
 PY="$(command -v python3 || true)"
 [[ -n $PY ]] || die "python3 not found."
 "$PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' || die "Python 3.11 or newer needed."
 "$PY" -c 'import venv, ensurepip' 2>/dev/null || die "python3-venv missing (Debian/Ubuntu: apt install python3-venv)."
-command -v curl >/dev/null || die "curl not found."
 
 VERSION="$("$PY" -c "import re,sys;print(re.search(r'__version__ = \"([^\"]+)\"', open(sys.argv[1]).read()).group(1))" "$HERE/lokaleai/__init__.py")"
 REL="$PREFIX/releases/$VERSION-$(date +%Y%m%d%H%M%S)"
@@ -157,7 +171,12 @@ fi
 mkdir -p "$REL"
 "$PY" -m venv "$REL/venv"
 if [[ -d $HERE/wheels ]]; then
-  "$REL/venv/bin/pip" install --quiet --no-index --find-links "$HERE/wheels" lokale-ai
+  if ! "$REL/venv/bin/pip" install --quiet --no-index --find-links "$HERE/wheels" lokale-ai; then
+    # E.g. a newer Python than the bundled wheels: fall back to PyPI when there is internet.
+    say "Bundled wheels do not fit Python $("$PY" -V 2>&1 | cut -d' ' -f2); trying PyPI."
+    "$REL/venv/bin/pip" install --quiet --find-links "$HERE/wheels" lokale-ai \
+      || { rm -rf "$REL"; die "Python packages could not be installed (no matching wheels and no PyPI access)."; }
+  fi
 else
   "$REL/venv/bin/pip" install --quiet "$HERE"
 fi
@@ -231,6 +250,18 @@ if [[ -n $ADMIN_PW ]]; then
   umask 077
   printf 'user: %s\npassword: %s\n' "$ADMIN_USER" "$ADMIN_PW" > /root/lokale-ai-admin.txt
   say "First admin: user '$ADMIN_USER', password in /root/lokale-ai-admin.txt (set up MFA and change it after login)."
+fi
+
+# Ollama is not part of Lokale AI: install it on request, otherwise point the way.
+if [[ $WITH_OLLAMA == 1 ]]; then
+  if curl -fsS http://127.0.0.1:11434/api/version >/dev/null 2>&1; then
+    say "Ollama already runs on this machine; left as it is."
+  else
+    say "Installing Ollama with the official installer"
+    sh "$HERE/lokaleai/catalog/ollama/install.sh" >/dev/null || say "Ollama install failed; Lokale AI runs without it. Try again later under Plugins."
+  fi
+elif ! curl -fsS http://127.0.0.1:11434/api/version >/dev/null 2>&1; then
+  say "Ollama does not answer on 127.0.0.1:11434. Install it under Plugins in the web interface, or run this with --with-ollama."
 fi
 
 # Keep the last 3 releases.

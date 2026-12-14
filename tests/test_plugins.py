@@ -344,7 +344,7 @@ def test_services_tidy(admin, monkeypatch):
     assert "AI-verslag" in s
     assert "192.168.1.30" not in s and "127.0.0.1" not in s  # clients are not services
     assert s["Ollama"]["requests_24h"] == 1
-    assert "192.168.1.30" in s["Ollama"]["used_by"]
+    assert any("192.168.1.30" in u for u in s["Ollama"]["used_by"])  # may carry a reverse-DNS name
     cfg = next(x for x in admin.get("/api/plugins").json()["plugins"] if x["id"] == "services")["config"]
     assert next(x for x in cfg["services"] if x["name"] == "llm-api")["url"].endswith(":8000/docs")
     # Removed by hand stays removed.

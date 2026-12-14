@@ -1,7 +1,7 @@
 // Running models: what is in memory, who used it, load/unload on demand.
 async function draw(el, c, compact) {
   const s = await c.api('/status');
-  if (!s.reachable) { el.innerHTML = `<p><span class="dot bad"></span>${c.esc(c.t('unreachable'))}</p>`; return; }
+  if (!s.reachable) { el.innerHTML = `<p><span class="dot bad"></span>${c.esc(c.t('unreachable'))}</p><p class="muted">${c.esc(c.t('no_ollama'))} <a href="#/p/catalog">${c.esc(c.t('plugins'))}</a></p>`; return; }
   const vram = s.models.reduce((a, m) => a + (m.size_vram || 0), 0);
   let html = `<div class="stats"><div class="stat"><div class="v">${s.models.length}</div><div class="l">${c.esc(c.t('loaded'))}</div></div><div class="stat"><div class="v">${c.fmt.bytes(vram)}</div><div class="l">${c.esc(c.t('vram'))}</div></div><div class="stat"><div class="v">${c.esc(s.version || '–')}</div><div class="l">${c.esc(c.t('version'))}</div></div></div>`;
   if (!s.models.length) html += `<p class="muted">${c.esc(c.t('none_loaded'))}</p>`;

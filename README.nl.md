@@ -20,7 +20,8 @@ requests en tokens per client, en de status van de AI-diensten eromheen. Elke fu
 | **Plugins** | Elke dienst is een plugin: extra AI-diensten installeren (Docker Compose-stacks zoals Open WebUI, Whisper, Wyoming Whisper/Piper en de ModLab AI-worker, of Ollama met de officiële installer), instellingen en API-sleutels later aanpassen, bijwerken en verwijderen. Apps die al draaien worden herkend en beheerd. Sleutels staan alleen in de `.env` van de stack (0600, root) en worden nooit meer getoond. |
 
 Kern: lokale login met TOTP-MFA (werkt altijd op zichzelf), optionele OIDC (bv. Authentik) die
-alleen aan bestaande accounts koppelt, rollen beheerder/kijker, auditlog, interface in EN/NL,
+alleen aan bestaande accounts koppelt, rollen beheerder/kijker, auditlog, interface in EN/NL (volgt
+de browsertaal; wisselen op de aanmeldpagina of in het menu),
 pagina Over & updates met zelfupdate (geblokkeerd als ClusterForge de installatie beheert).
 
 ### Veiligheid
@@ -38,8 +39,9 @@ pagina Over & updates met zelfupdate (geblokkeerd als ClusterForge de installati
 
 ## Installeren (bare metal / LXC)
 
-Nodig: Debian 12/13 of Ubuntu 22.04+ met systemd, `python3` >= 3.11 + `python3-venv`, `curl`, en
-Ollama op dezelfde machine. In één regel, met internet:
+Nodig: Debian 12/13 of Ubuntu 22.04+ met systemd en `python3` >= 3.11 (de installer zet
+`python3-venv` en `curl` zelf met apt als ze ontbreken). Ollama draait op dezelfde machine: installeer
+het zelf, voeg `--with-ollama` toe, of installeer het later onder Plugins. In één regel, met internet:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Jonasz1996/lokale-ai/main/deploy/get.sh | sudo bash

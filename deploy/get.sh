@@ -22,7 +22,9 @@ die() { printf '\033[1;31m[lokale-ai]\033[0m %s\n' "$*" >&2; exit 1; }
 command -v curl >/dev/null || die "curl not found."
 command -v sha256sum >/dev/null || die "sha256sum not found."
 if [[ -z $VERSION ]]; then
-  VERSION="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" | sed -nE 's/.*"tag_name": *"v?([^"]+)".*/\1/p' | head -1)"
+  # Newest release with a version tag (v1.2.3); other tags are skipped.
+  VERSION="$(curl -fsSL "https://api.github.com/repos/$REPO/releases?per_page=30" \
+    | sed -nE 's/.*"tag_name": *"v([0-9]+\.[0-9]+\.[0-9]+[^"]*)".*/\1/p' | head -1)"
   [[ -n $VERSION ]] || die "Could not find the latest release of $REPO."
 fi
 [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]] || die "Odd version: $VERSION"

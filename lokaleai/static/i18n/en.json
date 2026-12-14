@@ -46,5 +46,6 @@
   "err.not_found": "Not found", "err.helper_unavailable": "The root helper is not running (lokale-ai-helper.service)",
   "err.helper_error": "The root helper gave an error", "err.refused": "Refused by the root helper",
   "err.not_compose": "Not a Docker Compose app", "err.bad_request": "Invalid request", "err.unknown_op": "Unknown action",
-  "err.network": "No connection to the server"
+  "err.network": "No connection to the server",
+  "no_ollama": "Ollama is not reachable. Install it as a plugin, or set LAI_OLLAMA_URL if it runs elsewhere."
 }

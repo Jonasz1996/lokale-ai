@@ -20,7 +20,8 @@ client, and the health of the AI services around it. Every feature is a plugin.
 | **Plugins** | Every service is a plugin: install extra AI services (Docker Compose stacks such as Open WebUI, Whisper, Wyoming Whisper/Piper and the ModLab AI worker, or Ollama with its official installer), change settings and API keys later, update and remove them. Apps that already run are detected and managed. Keys live only in the stack's `.env` (0600, root) and are never shown again. |
 
 Core: local login with TOTP MFA (always works on its own), optional OIDC (e.g. Authentik) that only
-links to existing accounts, admin/viewer roles, audit log, EN/NL interface, About & updates page with
+links to existing accounts, admin/viewer roles, audit log, EN/NL interface (follows the browser
+language; switch on the login page or in the menu), About & updates page with
 self-update (blocked when ClusterForge manages the install).
 
 ### Safety
@@ -36,8 +37,9 @@ self-update (blocked when ClusterForge manages the install).
 
 ## Install (bare metal / LXC)
 
-Needs Debian 12/13 or Ubuntu 22.04+ with systemd, `python3` >= 3.11 + `python3-venv`, `curl`, and
-Ollama on the same machine. One line, with internet:
+Needs Debian 12/13 or Ubuntu 22.04+ with systemd and `python3` >= 3.11 (the installer adds
+`python3-venv` and `curl` with apt when they are missing). Ollama runs on the same machine: install it
+yourself, add `--with-ollama`, or install it later under Plugins. One line, with internet:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Jonasz1996/lokale-ai/main/deploy/get.sh | sudo bash
