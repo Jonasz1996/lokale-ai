@@ -22,5 +22,6 @@ printf '[Service]\nEnvironment="OLLAMA_HOST=%s"\n' "${OLLAMA_HOST:-127.0.0.1:114
 systemctl daemon-reload
 systemctl enable ollama >/dev/null 2>&1 || true
 systemctl restart ollama
-for i in $(seq 1 30); do curl -fsS http://127.0.0.1:11434/api/version && exit 0; sleep 1; done
+sleep 2
+for i in $(seq 1 30); do curl -fsS http://127.0.0.1:11434/api/version 2>/dev/null && exit 0; sleep 1; done
 echo "Ollama did not answer on 11434"; exit 1
