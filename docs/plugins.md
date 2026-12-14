@@ -1,5 +1,7 @@
 # Writing a plugin
 
+*[Nederlands](plugins.nl.md)*
+
 A plugin is a Python class plus a small ES module for the UI.
 
 ```python
@@ -52,4 +54,6 @@ and install it under Admin > Plugins (needs `LAI_ALLOW_EXTERNAL_PLUGINS=1`, admi
 restart). External plugins run with the same rights as the app: only install code you trust.
 
 Rules for plugins: read-only towards other services unless the user clicks an action; destructive
-actions need `require_admin` and a typed confirmation; write to the audit log with `c.db.audit()`.
+actions need `require_admin` and a typed confirmation; write to the audit log with `c.db.audit()`; every visible string comes in English and Dutch (`name`,
+`description`, settings labels and `i18n`), and error codes returned by the API get an `err.<code>`
+message in both languages.

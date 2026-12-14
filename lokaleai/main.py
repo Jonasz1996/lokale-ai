@@ -69,6 +69,15 @@ def create_app(settings: Settings | None = None, start_background: bool = True) 
     app.state.ctx = c
     bootstrap_admin(c)
 
+    CSP = (
+        "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; "
+        "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    )
+    PERMISSIONS_POLICY = (
+        "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), "
+        "payment=(), usb=(), interest-cohort=()"
+    )
+
     @app.middleware("http")
     async def guard(request: Request, call_next):
         # CSRF: state-changing API calls must carry our custom header (not settable cross-site without CORS).
@@ -82,11 +91,13 @@ def create_app(settings: Settings | None = None, start_background: bool = True) 
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         resp.headers.setdefault("X-Frame-Options", "DENY")
         resp.headers.setdefault("Referrer-Policy", "same-origin")
-        resp.headers.setdefault(
-            "Content-Security-Policy",
-            "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; "
-            "frame-ancestors 'none'",
-        )
+        resp.headers.setdefault("Permissions-Policy", PERMISSIONS_POLICY)
+        resp.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+        resp.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
+        resp.headers.setdefault("Content-Security-Policy", CSP)
+        if c.settings.hsts:
+            # Off by default: a reverse proxy (NPM) usually sets HSTS, and a duplicate header fails scanners.
+            resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         if request.url.path.startswith("/api/"):
             resp.headers.setdefault("Cache-Control", "no-store")
         return resp

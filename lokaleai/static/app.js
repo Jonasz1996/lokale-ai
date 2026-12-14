@@ -38,11 +38,13 @@ async function api(path, opts = {}) {
   const init = { method: opts.method || (opts.body !== undefined || opts.form ? 'POST' : 'GET'), headers: { 'X-LAI': '1' }, credentials: 'same-origin' };
   if (opts.form) init.body = opts.form;
   else if (opts.body !== undefined) { init.body = JSON.stringify(opts.body); init.headers['Content-Type'] = 'application/json'; }
-  const res = await fetch(path, init);
+  let res;
+  try { res = await fetch(path, init); } catch { throw new ApiError(0, 'network'); }
   let data = null;
   try { data = await res.json(); } catch { /* empty */ }
   if (!res.ok) {
-    const detail = (data && (typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail))) || res.statusText;
+    // Validation errors (422) come as a list: show them as one translated message.
+    const detail = (data && (typeof data.detail === 'string' ? data.detail : res.status === 422 ? 'invalid_input' : JSON.stringify(data.detail))) || (res.status === 404 ? 'not_found' : res.statusText);
     if (res.status === 401 && !opts.quiet) { location.hash = '#/login'; }
     throw new ApiError(res.status, detail);
   }
@@ -54,7 +56,12 @@ function toast(msg) {
   const el = $('#toast'); el.textContent = msg; el.hidden = false;
   clearTimeout(toastTimer); toastTimer = setTimeout(() => (el.hidden = true), 4000);
 }
-const errText = (e) => t('err.' + (e.detail || ''), {}) !== 'err.' + e.detail ? t('err.' + e.detail) : (e.detail || String(e));
+function errText(e) {
+  const d = String(e?.detail ?? '');
+  const [code, arg] = d.split(':', 2);
+  if (/^[a-z_0-9]+$/.test(code) && t('err.' + code) !== 'err.' + code) return t('err.' + code, { key: arg || '' });
+  return d || String(e);
+}
 
 function confirmTyped(message, expected) {
   return new Promise((resolve) => {

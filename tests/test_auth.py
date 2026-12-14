@@ -117,3 +117,32 @@ def test_oidc_link_and_login(client, settings, monkeypatch):
     state = r.headers["location"].split("state=")[1].split("&")[0]
     r = client.get(f"/api/auth/oidc/callback?code=x&state={state}", follow_redirects=False)
     assert "oidc_not_linked" in r.headers["location"]
+
+
+def test_security_headers(client, settings):
+    r = client.get("/")
+    h = r.headers
+    assert h["x-content-type-options"] == "nosniff" and h["x-frame-options"] == "DENY"
+    assert "frame-ancestors 'none'" in h["content-security-policy"] and "object-src 'none'" in h["content-security-policy"]
+    assert "camera=()" in h["permissions-policy"] and h["referrer-policy"] == "same-origin"
+    assert "strict-transport-security" not in h  # HSTS only when LAI_HSTS is on (a proxy usually sets it)
+    settings.hsts = True
+    assert "max-age=" in client.get("/").headers["strict-transport-security"]
+
+
+def test_error_codes_translated():
+    """Every error code the API can return has an English and a Dutch message."""
+    import glob
+    import json
+    import re
+
+    codes = set()
+    for f in glob.glob("lokaleai/**/*.py", recursive=True):
+        s = open(f).read()
+        codes |= set(re.findall(r'HTTPException\(\s*\d+\s*,\s*(?:detail=)?["\']([a-z_0-9]+)["\']', s))
+        codes |= set(re.findall(r'"(?:detail|error)":\s*"([a-z_0-9]+)"', s))
+    codes |= {"bad_value", "invalid_input", "not_found", "network"}
+    for lang in ("en", "nl"):
+        d = json.load(open(f"lokaleai/static/i18n/{lang}.json"))
+        missing = sorted(c for c in codes if f"err.{c}" not in d)
+        assert not missing, (lang, missing)

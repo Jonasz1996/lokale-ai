@@ -6,6 +6,8 @@ Een kleine, snelle webinterface die alles toont wat op je lokale AI-machine draa
 geladen zijn en wie ze gebruikt, de modelbibliotheek, GPU-geheugen en -belasting in de tijd,
 requests en tokens per client, en de status van de AI-diensten eromheen. Elke functie is een plugin.
 
+![Overzicht](docs/overview.png)
+
 ## Functies
 
 | Plugin | Wat hij doet |
@@ -15,7 +17,7 @@ requests en tokens per client, en de status van de AI-diensten eromheen. Elke fu
 | **GPU** | VRAM, belasting, temperatuur en vermogen per GPU (nvidia-smi), processen op de GPU met eigenaar (systemd-unit, container of eigen label) en een optioneel tijdslotplan per klokuur. |
 | **Gebruik** | Requests, tokens in/uit, gemiddelde en totale tijd per client over 1 uur tot 30 dagen. Alleen-lezen uit Ollama's requestlog, of exact (model + tokens) via de optionele meetproxy. |
 | **Diensten** | Status van de AI-diensten op de machine (HTTP, systemd-unit of container, uptime, requests en modellen in de laatste 24 u), waarvoor elke dienst dient, automatisch zoeken, en starten/stoppen/herstarten met getypte bevestiging. Beschermde diensten blijven op slot. |
-| **Catalogus** | Extra AI-diensten installeren als Docker Compose-stack (Open WebUI, Whisper, Wyoming Whisper/Piper), instellingen en API-sleutels later aanpassen, weer verwijderen. Sleutels staan alleen in de `.env` van de stack (0600, root) en worden nooit meer getoond. |
+| **Plugins** | Elke dienst is een plugin: extra AI-diensten installeren (Docker Compose-stacks zoals Open WebUI, Whisper, Wyoming Whisper/Piper en de ModLab AI-worker, of Ollama met de officiële installer), instellingen en API-sleutels later aanpassen, bijwerken en verwijderen. Apps die al draaien worden herkend en beheerd. Sleutels staan alleen in de `.env` van de stack (0600, root) en worden nooit meer getoond. |
 
 Kern: lokale login met TOTP-MFA (werkt altijd op zichzelf), optionele OIDC (bv. Authentik) die
 alleen aan bestaande accounts koppelt, rollen beheerder/kijker, auditlog, interface in EN/NL,
@@ -30,6 +32,9 @@ pagina Over & updates met zelfupdate (geblokkeerd als ClusterForge de installati
 * Acties die root nodig hebben gaan via een kleine root-helper (`lokale-ai-helper`) met een vaste
   lijst handelingen: systemd-units starten/stoppen (nooit ssh, docker, Proxmox, firewall of zichzelf)
   en alleen stacks uit de meegeleverde catalogus beheren.
+* Stuurt zelf security-headers mee (CSP, frame-ancestors, nosniff, Referrer-Policy, Permissions-Policy),
+  dus ook veilig zonder reverse proxy. HSTS staat standaard uit omdat een proxy dat meestal zet; zet
+  het aan met `LAI_HSTS=1` als de app zelf via HTTPS bereikbaar is.
 
 ## Installeren (bare metal / LXC)
 
@@ -50,18 +55,26 @@ Download `lokale-ai-bundle-<versie>.tar.gz` uit de releases, controleer de `.sha
 ```bash
 tar xzf lokale-ai-bundle-<versie>.tar.gz
 cd lokale-ai-<versie>
-sudo ./deploy/install.sh
+sudo ./deploy/install.sh            # voeg --port 8095 toe om de poort te wijzigen
 ```
 
 Alle Python-wheels zitten in de bundel, dus de machine heeft geen internet nodig. Het eerste
 beheerderswachtwoord staat in `/root/lokale-ai-admin.txt`. Meld aan, stel MFA in onder Account en
-wijzig het wachtwoord. Instellingen staan in `/etc/lokale-ai.env`.
+wijzig het wachtwoord (`--admin-user NAAM` kiest de naam bij een nieuwe installatie). Instellingen
+staan in `/etc/lokale-ai.env` (zie [deploy/lokale-ai.env.example](deploy/lokale-ai.env.example)).
 
 Terug naar de vorige versie (met database): `sudo /opt/lokale-ai/current/deploy/install.sh --terug`.
 Verwijderen: `sudo /opt/lokale-ai/current/deploy/install.sh --verwijder` (gegevens blijven; `--purge` wist ze ook).
 Instellingen zonder het bestand te bewerken: `--set LAI_PUBLIC_URL=https://...` (meermaals te gebruiken).
 
-Beheerd door ClusterForge: zie [docs/clusterforge.md](docs/clusterforge.md).
+Beheerd door ClusterForge: zie [docs/clusterforge.nl.md](docs/clusterforge.nl.md).
+
+### Docker
+
+```bash
+docker run -d --name lokale-ai --network host --gpus all -v lokale-ai:/data \
+  -e LAI_PROXY_ENABLED=1 ghcr.io/jonasz1996/lokale-ai:v<versie>
+```
 
 ## Meetproxy
 
@@ -69,6 +82,21 @@ Zet `LAI_PROXY_ENABLED=1`. De proxy luistert op `LAI_PROXY_PORT` (standaard 1143
 door naar Ollama. Laat een client naar die poort wijzen in plaats van 11434 en zijn requests worden
 geteld met model en tokens. Benoem clients per IP onder Beheer > Plugins > Gebruik, of laat ze een
 `X-Client-Name`-header meesturen. Zet clients één voor één over.
+
+## Plugins
+
+Ingebouwde plugins zet je aan en uit en stel je in onder Beheer > Plugins. Externe plugins (zip met
+`manifest.json`, `plugin.py`, `ui.js`) kan je vanuit het dashboard installeren als
+`LAI_ALLOW_EXTERNAL_PLUGINS=1`. Zie [docs/plugins.nl.md](docs/plugins.nl.md).
+
+## Ontwikkelen
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate && pip install -e '.[dev]'
+pytest && ruff check .
+python -m tests.fake_ollama 11999 &      # nep-Ollama om lokaal te testen
+LAI_DATA_DIR=./data LAI_OLLAMA_URL=http://127.0.0.1:11999 LAI_NVIDIA_SMI=tests/fixtures/nvidia-smi lokale-ai
+```
 
 ## Licentie
 
