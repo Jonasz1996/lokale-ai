@@ -35,6 +35,20 @@ self-update (blocked when ClusterForge manages the install).
   so it is also safe without a reverse proxy. HSTS is off by default because a proxy usually sets it;
   turn it on with `LAI_HSTS=1` when the app itself is served over HTTPS.
 
+## Requirements
+
+Measured on a Debian 13 LXC: Lokale AI itself uses about 80 MB RAM at rest and 3 GB of disk
+(including the Python environment). The models are what count.
+
+| | Minimum | Recommended |
+|---|---|---|
+| CPU | 1 core | a GPU (NVIDIA) or 4+ cores |
+| RAM | 512 MB + the size of the model | 8 GB or more, depending on the model |
+| Disk | 5 GB + your models | 5 GB + your models |
+
+Model sizes for reference: `qwen3:0.6b` ≈ 0.5 GB, an 8B model ≈ 5-6 GB (in RAM or VRAM when loaded,
+and on disk).
+
 ## Install (bare metal / LXC)
 
 Needs Debian 12/13 or Ubuntu 22.04+ with systemd and `python3` >= 3.11 (the installer adds
