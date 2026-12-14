@@ -245,3 +245,13 @@ def test_catalog_secret_never_returned(admin, helper_env):
     assert item["installed"]["env"]["PORT"] == "3091" and item["installed"]["env"]["OPENAI_API_KEY"] is True
     svc = next(x for x in admin.get("/api/plugins").json()["plugins"] if x["id"] == "services")["config"]["services"]
     assert any(s["url"] == "http://127.0.0.1:3091/health" for s in svc)
+
+
+def test_failure_text_prefers_error_lines():
+    from lokaleai.plugins.catalog import failure_text
+
+    out = ">>> Downloading ollama\nERROR: This version requires zstd for extraction\n>>> Installing ollama to /usr/local\n"
+    t = failure_text({"ok": False, "code": 1, "out": out})
+    assert "requires zstd" in t and "exit 1" in t and "Installing ollama" not in t
+    assert failure_text({"ok": False, "error": "helper_unavailable"}) == "helper_unavailable"
+    assert failure_text({"ok": False, "code": 2, "out": "a\nb"}).endswith("a | b")

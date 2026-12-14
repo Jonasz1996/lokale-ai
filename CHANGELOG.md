@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.5
+
+- Ollama plugin (and `--with-ollama`): installs `zstd` and `curl` with apt when missing; the official installer needs zstd on a bare Debian.
+- A failed plugin install or update shows the error lines and exit code instead of the installer's last progress line.
+
 ## 0.3.4
 
 Fixes from the one-line install test on a fresh Debian 13:

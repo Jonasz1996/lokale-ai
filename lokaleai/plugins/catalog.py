@@ -81,6 +81,19 @@ async def presence(m: dict, ports: set[int]) -> dict:
     return {"running": running, "units": units, "ports": port_hits}
 
 
+def failure_text(res: dict) -> str:
+    """Readable reason for a failed helper job: the error code, else the lines that say what went wrong
+    (an installer's last progress line such as ">>> Installing ..." alone looks like it is still busy)."""
+    if res.get("error"):
+        return str(res["error"])
+    lines = [ln.strip() for ln in (res.get("out") or "").splitlines() if ln.strip()]
+    bad = [ln for ln in lines if any(w in ln.lower() for w in ("error", "failed", "fatal", "not found", "denied", "requires"))]
+    pick = bad[-3:] or lines[-3:]
+    code = res.get("code")
+    head = f"Failed (exit {code})" if code not in (None, 0) else "Failed"
+    return (head + ": " + " | ".join(pick))[:400] if pick else head
+
+
 class InstallIn(BaseModel):
     id: str = Field(pattern=r"^[a-z][a-z0-9-]{1,40}$")
     env: dict[str, str] = Field(default_factory=dict)
@@ -244,7 +257,7 @@ class CatalogPlugin(Plugin):
             async def run() -> None:
                 res = await helper_call(c.settings.helper_socket, {"op": "script", "id": body.id, "action": "update", "env": env})
                 ok = bool(res.get("ok"))
-                err = None if ok else (res.get("error") or (res.get("out") or "")[-300:])
+                err = None if ok else failure_text(res)
                 jobs[body.id].update(finished=time.time(), status="done" if ok else "error", error=err)
 
             c.state.setdefault("tasks", set()).add(asyncio.create_task(run()))
@@ -282,7 +295,7 @@ class CatalogPlugin(Plugin):
         res = await helper_call(c.settings.helper_socket, req)
         job["finished"] = time.time()
         if not res.get("ok"):
-            job.update(status="error", error=res.get("error") or (res.get("out") or "")[-300:])
+            job.update(status="error", error=failure_text(res))
             return
         installed = self._installed(c)
         installed[m["id"]] = {"at": time.time(), "env": public_env(m, env)}
