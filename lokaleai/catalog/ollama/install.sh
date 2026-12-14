@@ -1,7 +1,19 @@
 #!/bin/sh
 # Install or update Ollama with the official installer. Settings go into a drop-in that survives updates.
 set -eu
-command -v curl >/dev/null || { echo "curl missing"; exit 1; }
+# The official installer needs curl and zstd (newer releases are .tar.zst); add them on Debian/Ubuntu.
+need=""
+command -v curl >/dev/null || need="$need curl"
+command -v zstd >/dev/null || need="$need zstd"
+if [ -n "$need" ]; then
+  if command -v apt-get >/dev/null; then
+    echo "Installing:$need"
+    DEBIAN_FRONTEND=noninteractive apt-get update -q >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -q $need >/dev/null \
+      || { echo "ERROR: apt-get install$need failed"; exit 1; }
+  else
+    echo "ERROR: missing:$need (install it and try again)"; exit 1
+  fi
+fi
 curl -fsSL https://ollama.com/install.sh -o /tmp/ollama-install.sh
 OLLAMA_VERSION="${OLLAMA_VERSION:-}" sh /tmp/ollama-install.sh
 rm -f /tmp/ollama-install.sh
