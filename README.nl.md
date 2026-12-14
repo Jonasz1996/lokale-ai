@@ -37,6 +37,20 @@ pagina Over & updates met zelfupdate (geblokkeerd als ClusterForge de installati
   dus ook veilig zonder reverse proxy. HSTS staat standaard uit omdat een proxy dat meestal zet; zet
   het aan met `LAI_HSTS=1` als de app zelf via HTTPS bereikbaar is.
 
+## Vereisten
+
+Gemeten op een Debian 13-LXC: Lokale AI zelf gebruikt in rust ongeveer 80 MB RAM en 3 GB schijf
+(met de Python-omgeving). De modellen bepalen de rest.
+
+| | Minimum | Aanbevolen |
+|---|---|---|
+| CPU | 1 core | een GPU (NVIDIA) of 4+ cores |
+| RAM | 512 MB + de grootte van het model | 8 GB of meer, afhankelijk van het model |
+| Schijf | 5 GB + je modellen | 5 GB + je modellen |
+
+Modelgroottes ter vergelijking: `qwen3:0.6b` ≈ 0,5 GB, een 8B-model ≈ 5-6 GB (in RAM of VRAM als het
+geladen is, en op schijf).
+
 ## Installeren (bare metal / LXC)
 
 Nodig: Debian 12/13 of Ubuntu 22.04+ met systemd en `python3` >= 3.11 (de installer zet
