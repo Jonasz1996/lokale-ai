@@ -1,119 +1,114 @@
-# Lokale AI
+<p align="center">
+  <img src="docs/assets/logo.svg" alt="Lokale AI" width="96">
+</p>
 
-*[English](README.md)*
+<h1 align="center">Lokale AI</h1>
 
-Een kleine, snelle webinterface die alles toont wat op je lokale AI-machine draait: welke modellen
-geladen zijn en wie ze gebruikt, de modelbibliotheek, GPU-geheugen en -belasting in de tijd,
-requests en tokens per client, en de status van de AI-diensten eromheen. Elke functie is een plugin.
+<p align="center">
+  <b>Een webinterface om lokale AI-modellen op je eigen hardware te draaien en te beheren: modellen, GPU, gebruik en de apps die ze gebruiken.</b><br>
+  <a href="README.md">English</a> · Nederlands
+</p>
 
-![Overzicht](docs/overview.png)
+<p align="center">
+  <a href="https://github.com/jbogaert-labs/lokale-ai/releases"><img src="https://img.shields.io/github/v/release/jbogaert-labs/lokale-ai?include_prereleases" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/jbogaert-labs/lokale-ai" alt="License"></a>
+  <!-- Activated after the security test round:
+  <a href="https://scorecard.dev/viewer/?uri=github.com/jbogaert-labs/lokale-ai"><img src="https://api.scorecard.dev/projects/github.com/jbogaert-labs/lokale-ai/badge" alt="OpenSSF Scorecard"></a>
+  <a href="https://github.com/jbogaert-labs/lokale-ai/actions/workflows/codeql.yml"><img src="https://github.com/jbogaert-labs/lokale-ai/actions/workflows/codeql.yml/badge.svg" alt="CodeQL"></a>
+  <a href="https://www.bestpractices.dev/projects/PROJECT_ID"><img src="https://www.bestpractices.dev/projects/PROJECT_ID/badge" alt="OpenSSF Best Practices"></a>
+  -->
+</p>
 
-## Functies
+<p align="center">
+  <a href="docs/install.nl.md"><b>📖 Documentatie</b></a> ·
+  <a href="https://github.com/orgs/jbogaert-labs/discussions">💬 Vragen & ideeën</a> ·
+  <a href="https://github.com/sponsors/Jonasz1996">💖 Sponsor</a> ·
+  <a href="https://buymeacoffee.com/jbogaertlabs">☕ Trakteer me op een koffie</a>
+</p>
 
-| Plugin | Wat hij doet |
+<p align="center">
+  <img src="docs/assets/screenshots/nl/overview.png" alt="Lokale AI overzicht" width="900">
+</p>
+
+<details>
+<summary>Meer screenshots</summary>
+
+| | |
 |---|---|
-| **Actieve modellen** | Wat Ollama in het geheugen heeft (VRAM/CPU, vervaltijd), welke clients het recent gebruikten, laden op vraag, ontladen met getypte bevestiging. VRAM per model in de tijd. |
-| **Modelbibliotheek** | Alle gedownloade modellen met grootte, familie, kwantisatie en laatste gebruiker. Nieuwe modellen downloaden met een schatting tegenover de vrije schijfruimte, verwijderen met getypte bevestiging (geweigerd zolang geladen). |
-| **GPU** | VRAM, belasting, temperatuur en vermogen per GPU (nvidia-smi), processen op de GPU met eigenaar (systemd-unit, container of eigen label) en een optioneel tijdslotplan per klokuur. |
-| **Gebruik** | Requests, tokens in/uit, gemiddelde en totale tijd per client over 1 uur tot 30 dagen. Alleen-lezen uit Ollama's requestlog, of exact (model + tokens) via de optionele meetproxy. |
-| **Diensten** | Status van de AI-diensten op de machine (HTTP, systemd-unit of container, uptime, requests en modellen in de laatste 24 u), waarvoor elke dienst dient, automatisch zoeken, en starten/stoppen/herstarten met getypte bevestiging. Beschermde diensten blijven op slot. |
-| **Plugins** | Elke dienst is een plugin: extra AI-diensten installeren (Docker Compose-stacks zoals Open WebUI, Whisper, Wyoming Whisper/Piper en de ModLab AI-worker, of Ollama met de officiële installer), instellingen en API-sleutels later aanpassen, bijwerken en verwijderen. Apps die al draaien worden herkend en beheerd. Sleutels staan alleen in de `.env` van de stack (0600, root) en worden nooit meer getoond. |
+| ![Actieve modellen](docs/assets/screenshots/nl/active-models.png) | ![Modelbibliotheek](docs/assets/screenshots/nl/model-library.png) |
+| ![GPU](docs/assets/screenshots/nl/gpu.png) | ![Gebruik](docs/assets/screenshots/nl/usage.png) |
+| ![Diensten](docs/assets/screenshots/nl/services.png) | ![Plugins](docs/assets/screenshots/nl/plugins.png) |
 
-Kern: lokale login met TOTP-MFA (werkt altijd op zichzelf), optionele OIDC (bv. Authentik) die
-alleen aan bestaande accounts koppelt, rollen beheerder/kijker, auditlog, interface in EN/NL (volgt
-de browsertaal; wisselen op de aanmeldpagina of in het menu),
-pagina Over & updates met zelfupdate (geblokkeerd als ClusterForge de installatie beheert).
+</details>
 
-### Veiligheid
+> [!WARNING]
+> **Vroege fase.** Lokale AI bedient elke dag de AI-functies van mijn andere apps, maar het is jonge software. Verwacht ingrijpende wijzigingen vóór v1.0.
 
-* Alleen lezen tegenover andere diensten. Niets wordt ontladen, verwijderd of aangepast zonder
-  expliciete actie van een beheerder met MFA; ontladen en verwijderen vragen de getypte modelnaam.
-* De meetproxy staat standaard **uit**. Clients gaan er pas door als jij ze ernaar laat wijzen.
-* Geen telemetrie. Draait als eigen gebruiker zonder rechten, met systemd-sandboxing.
-* Acties die root nodig hebben gaan via een kleine root-helper (`lokale-ai-helper`) met een vaste
-  lijst handelingen: systemd-units starten/stoppen (nooit ssh, docker, Proxmox, firewall of zichzelf)
-  en alleen stacks uit de meegeleverde catalogus beheren.
-* Stuurt zelf security-headers mee (CSP, frame-ancestors, nosniff, Referrer-Policy, Permissions-Policy),
-  dus ook veilig zonder reverse proxy. HSTS staat standaard uit omdat een proxy dat meestal zet; zet
-  het aan met `LAI_HSTS=1` als de app zelf via HTTPS bereikbaar is.
+## Belangrijkste functies
 
-## Vereisten
+- **Actieve modellen**: wat Ollama geladen heeft (VRAM/CPU), welke apps het gebruikten, laden op vraag, ontladen met getypte bevestiging.
+- **Modelbibliotheek**: modellen downloaden met een controle van de schijfruimte, grootte en laatste gebruiker zien, verwijderen met bevestiging.
+- **GPU-overzicht**: VRAM, belasting, temperatuur en vermogen, welk proces de GPU gebruikt, en een optioneel tijdslotplan.
+- **Gebruik per app**: requests en tokens per client over 1 uur tot 30 dagen, zodat je ziet welke app je AI gebruikt.
+- **Diensten**: status van de AI-diensten op de machine, waarvoor elke dienst dient en wie hem gebruikt, starten/stoppen/herstarten met bevestiging. Beschermde diensten blijven op slot.
+- **Plugins**: AI-diensten installeren met één klik (Ollama, Open WebUI, Whisper, Wyoming Whisper/Piper, ModLab AI-worker), instellingen en API-sleutels later aanpassen. Sleutels blijven op de machine.
+- **Alles blijft lokaal**: geen cloud-AI, geen telemetrie. Lokale login met MFA; SSO (OIDC, bv. Authentik) als optionele extra die alleen aan bestaande accounts koppelt.
+- Interface in het Engels en het Nederlands, ingebouwde pagina **Over & updates**.
 
-Gemeten op een Debian 13-LXC: Lokale AI zelf gebruikt in rust ongeveer 80 MB RAM en 3 GB schijf
-(met de Python-omgeving). De modellen bepalen de rest.
+## Snel starten
 
-| | Minimum | Aanbevolen |
-|---|---|---|
-| CPU | 1 core | een GPU (NVIDIA) of 4+ cores |
-| RAM | 512 MB + de grootte van het model | 8 GB of meer, afhankelijk van het model |
-| Schijf | 5 GB + je modellen | 5 GB + je modellen |
-
-Modelgroottes ter vergelijking: `qwen3:0.6b` ≈ 0,5 GB, een 8B-model ≈ 5-6 GB (in RAM of VRAM als het
-geladen is, en op schijf).
-
-## Installeren (bare metal / LXC)
-
-Nodig: Debian 12/13 of Ubuntu 22.04+ met systemd en `python3` >= 3.11 (de installer zet
-`python3-venv` en `curl` zelf met apt als ze ontbreken). Ollama draait op dezelfde machine: installeer
-het zelf, voeg `--with-ollama` toe, of installeer het later onder Plugins. In één regel, met internet:
-
+**Linux** (Debian 12/13, Ubuntu 22.04+, Proxmox-LXC, … met systemd):
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Jonasz1996/lokale-ai/main/deploy/get.sh | sudo bash
 ```
 
-Dat haalt de nieuwste release op, controleert de checksum en start de installer (opties zoals
-`--port 8095` of `--version 0.2.2` komen na `sudo bash -s --`).
+Zet `-s -- --with-ollama` na `sudo bash` om ook Ollama te installeren. Het script haalt de nieuwste release
+op, controleert de checksum, installeert wat ontbreekt (`python3-venv`, `curl`) en start Lokale AI op poort 8095.
+Hetzelfde commando opnieuw draaien werkt bij; je instellingen in `/etc/lokale-ai.env` blijven staan en de
+database wordt eerst geback-upt. Open `http://<je-server>:8095`, meld aan met het eerste beheerderswachtwoord
+uit `/root/lokale-ai-admin.txt` en stel MFA in onder Account.
 
-### Offline bundel
+## Vereisten
 
-Download `lokale-ai-bundle-<versie>.tar.gz` uit de releases, controleer de `.sha256` en:
+Gemeten op een Debian 13-LXC: Lokale AI zelf gebruikt in rust ongeveer 80 MB RAM en 3 GB schijf. De modellen bepalen de rest.
 
-```bash
-tar xzf lokale-ai-bundle-<versie>.tar.gz
-cd lokale-ai-<versie>
-sudo ./deploy/install.sh            # voeg --port 8095 toe om de poort te wijzigen
-```
+| | Minimum | Aanbevolen |
+|---|---|---|
+| CPU | 1 core (amd64 of arm64) | 4+ cores |
+| RAM | 512 MB + grootte van het model | 8 GB+ (afhankelijk van het model) |
+| Schijf | 5 GB + modellen | 50 GB+ voor meerdere modellen |
+| Software | Linux met systemd, Python 3.11+, Ollama (of `--with-ollama`) | Docker voor de plugins in containers |
+| GPU | niet nodig (kleine modellen draaien op de CPU) | NVIDIA-GPU met 8 GB+ VRAM |
 
-Alle Python-wheels zitten in de bundel, dus de machine heeft geen internet nodig. Het eerste
-beheerderswachtwoord staat in `/root/lokale-ai-admin.txt`. Meld aan, stel MFA in onder Account en
-wijzig het wachtwoord (`--admin-user NAAM` kiest de naam bij een nieuwe installatie). Instellingen
-staan in `/etc/lokale-ai.env` (zie [deploy/lokale-ai.env.example](deploy/lokale-ai.env.example)).
+Ter vergelijking: `qwen3:0.6b` ≈ 0,5 GB, een 8B-model ≈ 5-6 GB.
 
-Terug naar de vorige versie (met database): `sudo /opt/lokale-ai/current/deploy/install.sh --terug`.
-Verwijderen: `sudo /opt/lokale-ai/current/deploy/install.sh --verwijder` (gegevens blijven; `--purge` wist ze ook).
-Instellingen zonder het bestand te bewerken: `--set LAI_PUBLIC_URL=https://...` (meermaals te gebruiken).
+## Andere manieren om te installeren
 
-Beheerd door ClusterForge: zie [docs/clusterforge.nl.md](docs/clusterforge.nl.md).
+- **Offline bundel**: download `lokale-ai-bundle-<versie>.tar.gz` uit de releases en draai `deploy/install.sh`; alle Python-pakketten zitten erin. Zie [Installatie](docs/install.nl.md).
+- **Docker**: [`docker-compose.yml`](docker-compose.yml) draait het container-image naast een Ollama op de host.
+- **Bestaande Ollama elders**: zet `LAI_OLLAMA_URL` naar die server.
+- **ClusterForge**: rolspecificatie in [docs/clusterforge.nl.md](docs/clusterforge.nl.md).
 
-### Docker
+## Documentatie
 
-```bash
-docker run -d --name lokale-ai --network host --gpus all -v lokale-ai:/data \
-  -e LAI_PROXY_ENABLED=1 ghcr.io/jonasz1996/lokale-ai:v<versie>
-```
+[Installatie en beheer](docs/install.nl.md) ·
+[Een plugin schrijven](docs/plugins.nl.md) ·
+[ClusterForge-rol](docs/clusterforge.nl.md) ·
+[Changelog](CHANGELOG.md)
 
-## Meetproxy
+## Beveiliging
 
-Zet `LAI_PROXY_ENABLED=1`. De proxy luistert op `LAI_PROXY_PORT` (standaard 11435) en stuurt alles
-door naar Ollama. Laat een client naar die poort wijzen in plaats van 11434 en zijn requests worden
-geteld met model en tokens. Benoem clients per IP onder Beheer > Plugins > Gebruik, of laat ze een
-`X-Client-Name`-header meesturen. Zet clients één voor één over.
+Een kwetsbaarheid gevonden? Open **geen** publieke issue. Meld het privé zoals beschreven in [SECURITY.md](SECURITY.md).
 
-## Plugins
+## Steun het project
 
-Ingebouwde plugins zet je aan en uit en stel je in onder Beheer > Plugins. Externe plugins (zip met
-`manifest.json`, `plugin.py`, `ui.js`) kan je vanuit het dashboard installeren als
-`LAI_ALLOW_EXTERNAL_PLUGINS=1`. Zie [docs/plugins.nl.md](docs/plugins.nl.md).
+Lokale AI is gratis. Heb je er iets aan, dan kan je me [💖 sponsoren op GitHub](https://github.com/sponsors/Jonasz1996) of [☕ trakteren op een koffie](https://buymeacoffee.com/jbogaertlabs). Zo blijven de updates komen.
 
-## Ontwikkelen
+## Over dit project
 
-```bash
-python3 -m venv .venv && . .venv/bin/activate && pip install -e '.[dev]'
-pytest && ruff check .
-python -m tests.fake_ollama 11999 &      # nep-Ollama om lokaal te testen
-LAI_DATA_DIR=./data LAI_OLLAMA_URL=http://127.0.0.1:11999 LAI_NVIDIA_SMI=tests/fixtures/nvidia-smi lokale-ai
-```
+Gebouwd door een systeembeheerder als homelabhobby, ontwikkeld met hulp van AI (Claude) en dagelijks getest op een Proxmox-cluster met meerdere nodes.
+De code is grotendeels "gevibecodet" met Claude: ik ontwerp, test en draai het, de AI schrijft het meeste van de code. Bekijk het zoals elk jong project voor je het belangrijke gegevens toevertrouwt.
 
 ## Licentie
 
-[AGPL-3.0](LICENSE)
+[GNU AGPL-3.0](LICENSE). Je mag het gebruiken, aanpassen en delen; bied je een aangepaste versie aan als dienst, dan moet je je wijzigingen ook delen.

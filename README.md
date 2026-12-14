@@ -1,116 +1,114 @@
-# Lokale AI
+<p align="center">
+  <img src="docs/assets/logo.svg" alt="Lokale AI" width="96">
+</p>
 
-*[Nederlands](README.nl.md)*
+<h1 align="center">Lokale AI</h1>
 
-A small, fast web interface that shows everything running on your local AI box: which models are
-loaded and who uses them, the model library, GPU memory and load over time, requests and tokens per
-client, and the health of the AI services around it. Every feature is a plugin.
+<p align="center">
+  <b>A web interface to run and manage local AI models on your own hardware: models, GPU, usage and the apps that use them.</b><br>
+  English · <a href="README.nl.md">Nederlands</a>
+</p>
 
-![Overview](docs/overview.png)
+<p align="center">
+  <a href="https://github.com/jbogaert-labs/lokale-ai/releases"><img src="https://img.shields.io/github/v/release/jbogaert-labs/lokale-ai?include_prereleases" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/jbogaert-labs/lokale-ai" alt="License"></a>
+  <!-- Activated after the security test round:
+  <a href="https://scorecard.dev/viewer/?uri=github.com/jbogaert-labs/lokale-ai"><img src="https://api.scorecard.dev/projects/github.com/jbogaert-labs/lokale-ai/badge" alt="OpenSSF Scorecard"></a>
+  <a href="https://github.com/jbogaert-labs/lokale-ai/actions/workflows/codeql.yml"><img src="https://github.com/jbogaert-labs/lokale-ai/actions/workflows/codeql.yml/badge.svg" alt="CodeQL"></a>
+  <a href="https://www.bestpractices.dev/projects/PROJECT_ID"><img src="https://www.bestpractices.dev/projects/PROJECT_ID/badge" alt="OpenSSF Best Practices"></a>
+  -->
+</p>
 
-## Features
+<p align="center">
+  <a href="docs/install.md"><b>📖 Documentation</b></a> ·
+  <a href="https://github.com/orgs/jbogaert-labs/discussions">💬 Questions & ideas</a> ·
+  <a href="https://github.com/sponsors/Jonasz1996">💖 Sponsor</a> ·
+  <a href="https://buymeacoffee.com/jbogaertlabs">☕ Buy me a coffee</a>
+</p>
 
-| Plugin | What it does |
+<p align="center">
+  <img src="docs/assets/screenshots/overview.png" alt="Lokale AI overview" width="900">
+</p>
+
+<details>
+<summary>More screenshots</summary>
+
+| | |
 |---|---|
-| **Running models** | What Ollama has in memory (VRAM/CPU split, expiry), which clients used it recently, load on demand, unload with typed confirmation. VRAM per model over time. |
-| **Model library** | All downloaded models with size, family, quantisation and last user. Download new models with a size estimate against free disk, delete with typed confirmation (refused while loaded). |
-| **GPU** | VRAM, load, temperature and power per GPU (nvidia-smi), processes on the GPU with their owner (systemd unit, container or your own label), and an optional time-slot plan per clock hour. |
-| **Usage** | Requests, tokens in/out, average and total time per client for 1 h to 30 days. Read-only from Ollama's request log, or exact (model + tokens) through the optional metering proxy. |
-| **Services** | Status of the AI services on the box (HTTP health, systemd unit or container, uptime, requests and models in the last 24 h), what each one is used for, discovery, and start/stop/restart with typed confirmation. Protected services stay locked. |
-| **Plugins** | Every service is a plugin: install extra AI services (Docker Compose stacks such as Open WebUI, Whisper, Wyoming Whisper/Piper and the ModLab AI worker, or Ollama with its official installer), change settings and API keys later, update and remove them. Apps that already run are detected and managed. Keys live only in the stack's `.env` (0600, root) and are never shown again. |
+| ![Active models](docs/assets/screenshots/active-models.png) | ![Model library](docs/assets/screenshots/model-library.png) |
+| ![GPU](docs/assets/screenshots/gpu.png) | ![Usage](docs/assets/screenshots/usage.png) |
+| ![Services](docs/assets/screenshots/services.png) | ![Plugins](docs/assets/screenshots/plugins.png) |
 
-Core: local login with TOTP MFA (always works on its own), optional OIDC (e.g. Authentik) that only
-links to existing accounts, admin/viewer roles, audit log, EN/NL interface (follows the browser
-language; switch on the login page or in the menu), About & updates page with
-self-update (blocked when ClusterForge manages the install).
+</details>
 
-### Safety
+> [!WARNING]
+> **Early stage.** Lokale AI serves the AI features of my other apps every day, but it is young software. Expect breaking changes before v1.0.
 
-* Read-only towards other services. Nothing is unloaded, deleted or reconfigured without an explicit
-  admin action with MFA, and unload/delete need the model name typed as confirmation.
-* The metering proxy is **off** by default. Clients only pass through it once you point them at it.
-* Root actions go through a small root helper (`lokale-ai-helper`) with a fixed list of operations.
-* No telemetry. Runs as its own unprivileged user with systemd sandboxing.
-* Sends its own security headers (CSP, frame-ancestors, nosniff, Referrer-Policy, Permissions-Policy),
-  so it is also safe without a reverse proxy. HSTS is off by default because a proxy usually sets it;
-  turn it on with `LAI_HSTS=1` when the app itself is served over HTTPS.
+## Key features
 
-## Requirements
+- **Running models**: what Ollama has loaded (VRAM/CPU), which apps used it, load on demand, unload with typed confirmation.
+- **Model library**: download models with a disk-space check, see size and who used them last, delete with confirmation.
+- **GPU view**: VRAM, load, temperature and power, which process uses the GPU, and an optional time-slot plan.
+- **Usage per app**: requests and tokens per client from 1 hour to 30 days, so you see which app uses your AI.
+- **Services**: health of the AI services on the box, what each one is for and who uses it, start/stop/restart with confirmation. Protected services stay locked.
+- **Plugins**: install AI services in one click (Ollama, Open WebUI, Whisper, Wyoming Whisper/Piper, ModLab AI worker), change settings and API keys later. Keys stay on the box.
+- **Everything stays local**: no cloud AI, no telemetry. Local login with MFA; SSO (OIDC, e.g. Authentik) as an optional extra that only links to existing accounts.
+- English and Dutch interface, built-in **About & updates**.
 
-Measured on a Debian 13 LXC: Lokale AI itself uses about 80 MB RAM at rest and 3 GB of disk
-(including the Python environment). The models are what count.
+## Quick start
 
-| | Minimum | Recommended |
-|---|---|---|
-| CPU | 1 core | a GPU (NVIDIA) or 4+ cores |
-| RAM | 512 MB + the size of the model | 8 GB or more, depending on the model |
-| Disk | 5 GB + your models | 5 GB + your models |
-
-Model sizes for reference: `qwen3:0.6b` ≈ 0.5 GB, an 8B model ≈ 5-6 GB (in RAM or VRAM when loaded,
-and on disk).
-
-## Install (bare metal / LXC)
-
-Needs Debian 12/13 or Ubuntu 22.04+ with systemd and `python3` >= 3.11 (the installer adds
-`python3-venv` and `curl` with apt when they are missing). Ollama runs on the same machine: install it
-yourself, add `--with-ollama`, or install it later under Plugins. One line, with internet:
-
+**Linux** (Debian 12/13, Ubuntu 22.04+, Proxmox LXC, … with systemd):
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Jonasz1996/lokale-ai/main/deploy/get.sh | sudo bash
 ```
 
-It downloads the latest release, checks the checksum and runs the installer (options such as
-`--port 8095` or `--version 0.2.2` go after `sudo bash -s --`).
+Add `-s -- --with-ollama` after `sudo bash` to install Ollama too. The script downloads the latest release,
+checks its checksum, installs what is missing (`python3-venv`, `curl`) and starts Lokale AI on port 8095.
+Running the same command again updates it; your settings in `/etc/lokale-ai.env` are kept and the database is
+backed up first. Open `http://<your-server>:8095`, log in with the first admin password from
+`/root/lokale-ai-admin.txt` and set up MFA under Account.
 
-### Offline bundle
+## Requirements
 
-Download `lokale-ai-bundle-<version>.tar.gz` from the releases, check the `.sha256`, then:
+Measured on a Debian 13 LXC: Lokale AI itself uses about 80 MB RAM at rest and 3 GB of disk. The models are what count.
 
-```bash
-tar xzf lokale-ai-bundle-<version>.tar.gz
-cd lokale-ai-<version>
-sudo ./deploy/install.sh            # add --port 8095 to change the port
-```
+| | Minimum | Recommended |
+|---|---|---|
+| CPU | 1 core (amd64 or arm64) | 4+ cores |
+| RAM | 512 MB + model size | 8 GB+ (depends on the model) |
+| Disk | 5 GB + models | 50 GB+ for several models |
+| Software | Linux with systemd, Python 3.11+, Ollama (or `--with-ollama`) | Docker for the container-based plugins |
+| GPU | not needed (small models run on CPU) | NVIDIA GPU with 8 GB+ VRAM |
 
-The bundle contains all Python wheels, so no internet access is needed on the box. The first admin
-password is written to `/root/lokale-ai-admin.txt`. Log in, set up MFA under Account, change the
-password (`--admin-user NAME` chooses the name on a new install). Settings live in `/etc/lokale-ai.env` (see [deploy/lokale-ai.env.example](deploy/lokale-ai.env.example)).
+For reference: `qwen3:0.6b` ≈ 0.5 GB, an 8B model ≈ 5-6 GB.
 
-Roll back to the previous version (database included): `sudo /opt/lokale-ai/current/deploy/install.sh --terug`.
-Remove: `sudo /opt/lokale-ai/current/deploy/install.sh --verwijder` (data kept; add `--purge` to delete it).
-Settings without editing the file: `--set LAI_PUBLIC_URL=https://...` (repeatable).
+## Other ways to install
 
-Managed by ClusterForge: see [docs/clusterforge.md](docs/clusterforge.md) ([Nederlands](docs/clusterforge.nl.md)).
+- **Offline bundle**: download `lokale-ai-bundle-<version>.tar.gz` from the releases and run `deploy/install.sh`; all Python packages are inside. See [Installation](docs/install.md).
+- **Docker**: [`docker-compose.yml`](docker-compose.yml) runs the container image next to an Ollama on the host.
+- **Existing Ollama elsewhere**: set `LAI_OLLAMA_URL` to that server.
+- **ClusterForge**: role specification in [docs/clusterforge.md](docs/clusterforge.md).
 
-### Docker
+## Documentation
 
-```bash
-docker run -d --name lokale-ai --network host --gpus all -v lokale-ai:/data \
-  -e LAI_PROXY_ENABLED=1 ghcr.io/jonasz1996/lokale-ai:v<version>
-```
+[Installation and operation](docs/install.md) ·
+[Writing a plugin](docs/plugins.md) ·
+[ClusterForge role](docs/clusterforge.md) ·
+[Changelog](CHANGELOG.md)
 
-## Metering proxy
+## Security
 
-Set `LAI_PROXY_ENABLED=1`. The proxy listens on `LAI_PROXY_PORT` (default 11435) and forwards
-everything to Ollama. Point a client at it instead of port 11434 and its requests are counted with
-model and tokens. Name clients by IP under Admin > Plugins > Usage, or let them send an
-`X-Client-Name` header. Move clients one at a time.
+Found a vulnerability? Please **do not** open a public issue. Report it privately as described in [SECURITY.md](SECURITY.md).
 
-## Plugins
+## Support the project
 
-Built-in plugins can be switched on and off and configured under Admin > Plugins. External plugins
-(zip with `manifest.json`, `plugin.py`, `ui.js`) can be installed from the dashboard when
-`LAI_ALLOW_EXTERNAL_PLUGINS=1`. See [docs/plugins.md](docs/plugins.md) ([Nederlands](docs/plugins.nl.md)).
+Lokale AI is free. If it helps you, you can [💖 sponsor me on GitHub](https://github.com/sponsors/Jonasz1996) or [☕ buy me a coffee](https://buymeacoffee.com/jbogaertlabs). It keeps the updates coming.
 
-## Development
+## About this project
 
-```bash
-python3 -m venv .venv && . .venv/bin/activate && pip install -e '.[dev]'
-pytest && ruff check .
-python -m tests.fake_ollama 11999 &      # fake Ollama for local testing
-LAI_DATA_DIR=./data LAI_OLLAMA_URL=http://127.0.0.1:11999 LAI_NVIDIA_SMI=tests/fixtures/nvidia-smi lokale-ai
-```
+Built by a sysadmin as a homelab hobby, developed with the help of AI (Claude) and tested daily on a multi-node Proxmox cluster.
+The code is largely "vibe-coded" with Claude: I design, test and run it, the AI writes most of the code. Review it like you would any young project before trusting it with important data.
 
 ## License
 
-[AGPL-3.0](LICENSE)
+[GNU AGPL-3.0](LICENSE). You may use, change and share it; if you offer a modified version as a service, you must share your changes too.
