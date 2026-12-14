@@ -49,5 +49,6 @@
   "err.helper_unavailable": "De root-helper draait niet (lokale-ai-helper.service)",
   "err.helper_error": "De root-helper gaf een fout", "err.refused": "Geweigerd door de root-helper",
   "err.not_compose": "Geen Docker Compose-app", "err.bad_request": "Ongeldig verzoek", "err.unknown_op": "Onbekende actie",
-  "err.network": "Geen verbinding met de server"
+  "err.network": "Geen verbinding met de server",
+  "no_ollama": "Ollama is niet bereikbaar. Installeer het als plugin, of zet LAI_OLLAMA_URL als het ergens anders draait."
 }

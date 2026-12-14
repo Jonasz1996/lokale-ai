@@ -65,3 +65,4 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
 code, .mono { font-family: ui-monospace, monospace; font-size: 12px; }
 @media (max-width: 760px) { .app { flex-direction: column; } .nav { width: auto; flex-direction: row; flex-wrap: wrap; } .nav .foot { margin: 0; } .main { padding: 14px; } }
 [hidden] { display: none !important; }
+.card.warn { border-color: var(--warn); }

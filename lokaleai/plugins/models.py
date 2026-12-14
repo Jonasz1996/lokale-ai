@@ -34,9 +34,9 @@ def split_name(model: str) -> tuple[str, str] | None:
 def disk_free(c: Context) -> int | None:
     """Free bytes on the filesystem holding the models. The models dir itself may not be readable
     for our user (Ollama's home is often 0700), so fall back to the nearest readable parent."""
-    d = c.settings.ollama_models_dir
-    if not d:
-        return None
+    # Not configured (e.g. Ollama not installed yet): use Ollama's default location, which lands on
+    # the root filesystem where Ollama will put its models.
+    d = c.settings.ollama_models_dir or "/usr/share/ollama/.ollama/models"
     for p in (Path(d), *Path(d).parents):
         try:
             return shutil.disk_usage(p).free

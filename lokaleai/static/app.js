@@ -139,21 +139,31 @@ function renderNav(active) {
 }
 
 // -------------------------------------------------------------- pages --
+// Language choice before login (default follows the browser language).
+function langSwitch() {
+  const card = $('.card.login', main); if (!card) return;
+  card.insertAdjacentHTML('beforeend', `<p class="muted lang-switch">${LANGS.map((l) => (l === lang ? `<strong>${l.toUpperCase()}</strong>` : `<a href="#" data-lang="${l}">${l.toUpperCase()}</a>`)).join(' · ')}</p>`);
+  card.querySelectorAll('[data-lang]').forEach((a) => (a.onclick = async (e) => { e.preventDefault(); lang = a.dataset.lang; localStorage.setItem('lai.lang', lang); await loadLang(); loginPage(); }));
+}
+
 function loginPage() {
   const s = state.authStatus;
   const qs = new URLSearchParams(location.hash.split('?')[1] || '');
   if (s.needs_setup) {
     main.innerHTML = `<div class="card login"><h1>${esc(t('setup_title'))}</h1><p class="muted">${esc(t('setup_text'))}</p><form><label>${esc(t('username'))}</label><input name="u" required autocomplete="username"><label>${esc(t('password'))}</label><input name="p" type="password" minlength="10" required autocomplete="new-password"><p><button class="primary">${esc(t('create_admin'))}</button></p><div class="err"></div></form></div>`;
+    langSwitch();
     $('form', main).onsubmit = async (e) => { e.preventDefault(); try { await api('/api/auth/setup', { body: { username: e.target.u.value, password: e.target.p.value } }); await start(); } catch (err) { $('.err', main).textContent = errText(err); } };
     return;
   }
   if (s.mfa_pending) {
     main.innerHTML = `<div class="card login"><h1>${esc(t('mfa_title'))}</h1><form><label>${esc(t('mfa_code'))}</label><input name="c" inputmode="numeric" autocomplete="one-time-code" required autofocus><p><button class="primary">${esc(t('verify'))}</button></p><div class="err"></div></form></div>`;
+    langSwitch();
     $('form', main).onsubmit = async (e) => { e.preventDefault(); try { await api('/api/auth/mfa', { body: { code: e.target.c.value }, quiet: true }); await start(); } catch (err) { $('.err', main).textContent = errText(err); } };
     return;
   }
   const sso = s.oidc.enabled ? `<p><a class="btn" href="/api/auth/oidc/start">${esc(t('login_with', { name: s.oidc.label }))}</a></p>` : '';
   main.innerHTML = `<div class="card login"><h1>Lokale AI</h1><form><label>${esc(t('username'))}</label><input name="u" required autocomplete="username" autofocus><label>${esc(t('password'))}</label><input name="p" type="password" required autocomplete="current-password"><p><button class="primary">${esc(t('login'))}</button></p><div class="err">${qs.get('error') ? esc(t('err.' + qs.get('error'))) : ''}</div></form>${sso}</div>`;
+  langSwitch();
   $('form', main).onsubmit = async (e) => {
     e.preventDefault();
     try { await api('/api/auth/login', { body: { username: e.target.u.value, password: e.target.p.value }, quiet: true }); await start(); } catch (err) { $('.err', main).textContent = errText(err); }
@@ -203,6 +213,8 @@ async function accountPage() {
 
 async function adminPage() {
   main.innerHTML = `<h1>${esc(t('admin'))}</h1><div class="card"><h2>${esc(t('plugins'))}</h2><div id="pls"></div><div id="inst"></div></div><div class="card"><h2>${esc(t('users'))}</h2><div id="users"></div></div><div class="card"><h2>${esc(t('audit'))}</h2><div id="audit"></div></div>`;
+  // Admin changes need MFA: say so up front instead of failing silently on each call.
+  if (!state.user?.totp_enabled) main.insertAdjacentHTML('afterbegin', `<p class="card warn">${esc(t('err.mfa_setup_required'))} <a href="#/account">${esc(t('account'))}</a></p>`);
   let data;
   try { data = await api('/api/plugins'); } catch (e) { main.innerHTML = `<p class="err">${esc(errText(e))}</p>`; return; }
   const pls = $('#pls', main);

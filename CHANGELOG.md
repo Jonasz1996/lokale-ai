@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.4
+
+Fixes from the one-line install test on a fresh Debian 13:
+
+- Releases are tagged `v<version>` (a release was published as `main`), and `get.sh` picks the newest `v` release.
+- The installer adds `python3-venv` and `curl` with apt when missing, and falls back to PyPI when the bundled wheels do not fit the Python version. The bundle now also carries wheels for Python 3.14.
+- `--with-ollama` installs Ollama with the official installer; without it the installer and the Ollama/Models pages point to the Ollama plugin.
+- Language switch (EN/NL) on the login page; the default follows the browser language.
+- Admin page shows a notice with a link to Account when MFA is not set up yet (was a silent 403).
+- Free disk space is shown even when the models directory is not configured.
+
 ## 0.3.3
 
 - Security headers sent by the app itself, also without a reverse proxy: stricter CSP (`object-src 'none'`, `base-uri 'none'`, `form-action 'self'`), Permissions-Policy, Cross-Origin-Opener/Resource-Policy. HSTS optional with `LAI_HSTS=1` (off by default because a proxy such as NPM sets it).
