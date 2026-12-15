@@ -1,6 +1,6 @@
 # Installation and operation
 
-*[Nederlands](install.nl.md)* · [Back to README](../README.md)
+*[Nederlands](install.nl.md)* · [Back to README](https://github.com/jbogaert-labs/lokale-ai#readme)
 
 ## Safety
 
@@ -20,7 +20,7 @@ Needs Debian 12/13 or Ubuntu 22.04+ with systemd and `python3` >= 3.11 (the inst
 yourself, add `--with-ollama`, or install it later under Plugins. One line, with internet:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/jbogaert-labs/lokale-ai/main/deploy/get.sh | sudo bash
+curl -fsSL https://docs.jbogaert.be/lokale-ai/install.sh | sudo bash
 ```
 
 It downloads the latest release, checks the checksum and runs the installer (options such as
@@ -38,7 +38,7 @@ sudo ./deploy/install.sh            # add --port 8095 to change the port
 
 The bundle contains all Python wheels, so no internet access is needed on the box. The first admin
 password is written to `/root/lokale-ai-admin.txt`. Log in, set up MFA under Account, change the
-password (`--admin-user NAME` chooses the name on a new install). Settings live in `/etc/lokale-ai.env` (see [deploy/lokale-ai.env.example](../deploy/lokale-ai.env.example)).
+password (`--admin-user NAME` chooses the name on a new install). Settings live in `/etc/lokale-ai.env` (see [deploy/lokale-ai.env.example](https://github.com/jbogaert-labs/lokale-ai/blob/main/deploy/lokale-ai.env.example)).
 
 Roll back to the previous version (database included): `sudo /opt/lokale-ai/current/deploy/install.sh --terug`.
 Remove: `sudo /opt/lokale-ai/current/deploy/install.sh --verwijder` (data kept; add `--purge` to delete it).

@@ -59,7 +59,7 @@
 
 **Linux** (Debian 12/13, Ubuntu 22.04+, Proxmox-LXC, … met systemd):
 ```bash
-curl -fsSL https://raw.githubusercontent.com/jbogaert-labs/lokale-ai/main/deploy/get.sh | sudo bash
+curl -fsSL https://docs.jbogaert.be/lokale-ai/install.sh | sudo bash
 ```
 
 Zet `-s -- --with-ollama` na `sudo bash` om ook Ollama te installeren. Het script haalt de nieuwste release

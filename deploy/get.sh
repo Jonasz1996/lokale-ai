@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Download a Lokale AI release from GitHub, verify its checksum and run the installer.
-#   curl -fsSL https://raw.githubusercontent.com/jbogaert-labs/lokale-ai/main/deploy/get.sh | sudo bash
-#   curl -fsSL .../get.sh | sudo bash -s -- --version 0.2.2 --port 8095
+#   curl -fsSL https://docs.jbogaert.be/lokale-ai/install.sh | sudo bash
+#   curl -fsSL https://docs.jbogaert.be/lokale-ai/install.sh | sudo bash -s -- --version 0.2.2 --port 8095
 # Every option other than --version and --repo is passed to deploy/install.sh.
 # Offline boxes: download the bundle elsewhere and run deploy/install.sh from it instead.
 set -euo pipefail

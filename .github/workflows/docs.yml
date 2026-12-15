@@ -1,0 +1,50 @@
+# Docs naar GitHub Pages: https://docs.jbogaert.be/lokale-ai/ (met install.sh = deploy/get.sh).
+# Pull request: alleen bouwen (controle). Push naar main of met de hand: bouwen en publiceren.
+name: Docs
+
+on:
+  push:
+    branches: [main]
+    paths: [docs/**, mkdocs.yml, requirements-docs.txt, deploy/get.sh, .github/workflows/docs.yml]
+  pull_request:
+    paths: [docs/**, mkdocs.yml, requirements-docs.txt, deploy/get.sh, .github/workflows/docs.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12" }
+      - name: Build the docs (EN + NL)
+        run: |
+          pip install -r requirements-docs.txt
+          cp deploy/get.sh docs/install.sh
+          mkdocs build --strict -d site
+          test -s site/install.sh
+      - uses: actions/upload-pages-artifact@v4
+        if: github.event_name != 'pull_request'
+        with: { path: site }
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@v5
+      - id: deploy
+        uses: actions/deploy-pages@v4
