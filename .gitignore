@@ -8,3 +8,6 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 node_modules/
+# docs-site (mkdocs): build-uitvoer en de kopie van deploy/get.sh
+/site/
+/docs/install.sh
