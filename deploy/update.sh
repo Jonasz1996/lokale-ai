@@ -11,7 +11,7 @@ if [[ "${LAI_MANAGED_BY:-}" == "clusterforge" ]]; then
   log "Managed by ClusterForge: self-update refused. Update via ClusterForge."
   exit 0
 fi
-REPO="${LAI_UPDATE_REPO:-Jonasz1996/lokale-ai}"
+REPO="${LAI_UPDATE_REPO:-jbogaert-labs/lokale-ai}"
 [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { log "LAI_UPDATE_REPO not set or invalid."; exit 1; }
 
 TMP="$(mktemp -d)"

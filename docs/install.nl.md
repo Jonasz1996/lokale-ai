@@ -22,7 +22,7 @@ Nodig: Debian 12/13 of Ubuntu 22.04+ met systemd en `python3` >= 3.11 (de instal
 het zelf, voeg `--with-ollama` toe, of installeer het later onder Plugins. In één regel, met internet:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Jonasz1996/lokale-ai/main/deploy/get.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/jbogaert-labs/lokale-ai/main/deploy/get.sh | sudo bash
 ```
 
 Dat haalt de nieuwste release op, controleert de checksum en start de installer (opties zoals

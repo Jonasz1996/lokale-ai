@@ -20,7 +20,7 @@ Needs Debian 12/13 or Ubuntu 22.04+ with systemd and `python3` >= 3.11 (the inst
 yourself, add `--with-ollama`, or install it later under Plugins. One line, with internet:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Jonasz1996/lokale-ai/main/deploy/get.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/jbogaert-labs/lokale-ai/main/deploy/get.sh | sudo bash
 ```
 
 It downloads the latest release, checks the checksum and runs the installer (options such as
