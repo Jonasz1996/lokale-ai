@@ -3,7 +3,7 @@ async function list(el, c) {
   const d = await c.api('/list');
   if (!d.reachable) { el.innerHTML = `<p><span class="dot bad"></span>Ollama ✗</p><p class="muted">${c.esc(c.t('no_ollama'))} <a href="#/p/catalog">${c.esc(c.t('plugins'))}</a></p>`; return d; }
   let html = `<div class="stats"><div class="stat"><div class="v">${d.models.length}</div><div class="l">${c.esc(c.t('library'))}</div></div><div class="stat"><div class="v">${c.fmt.bytes(d.total)}</div><div class="l">${c.esc(c.t('size'))}</div></div><div class="stat"><div class="v">${d.free == null ? c.esc(c.t('unknown')) : c.fmt.bytes(d.free)}</div><div class="l">${c.esc(c.t('free'))}</div></div></div>`;
-  html += `<table><tr><th>Model</th><th>${c.esc(c.t('params'))}</th><th>${c.esc(c.t('quant'))}</th><th class="num">${c.esc(c.t('size'))}</th><th>${c.esc(c.t('last_used'))}</th><th></th></tr>`;
+  html += `<table><tr><th>${c.esc(c.t('model'))}</th><th>${c.esc(c.t('params'))}</th><th>${c.esc(c.t('quant'))}</th><th class="num">${c.esc(c.t('size'))}</th><th>${c.esc(c.t('last_used'))}</th><th></th></tr>`;
   for (const m of d.models) {
     html += `<tr><td>${c.esc(m.name)}<div class="muted">${c.esc(m.family || '')}</div></td><td>${c.esc(m.parameter_size || '–')}</td><td>${c.esc(m.quantization_level || '–')}</td><td class="num">${c.fmt.bytes(m.size)}</td><td>${m.last_used ? `${c.esc(m.last_used.client)} <span class="muted">${c.esc(c.fmt.ago(m.last_used.ts))}</span>` : '–'}</td><td>${c.isAdmin ? `<button class="danger" data-del="${c.esc(m.name)}">${c.esc(c.t('delete'))}</button>` : ''}</td></tr>`;
   }

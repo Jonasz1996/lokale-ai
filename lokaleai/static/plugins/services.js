@@ -1,10 +1,12 @@
 const lang = () => document.documentElement.lang || 'en';
 const tr = (v) => (v && typeof v === 'object' ? v[lang()] || v.en || '' : v || '');
+// Display name in the UI language (catalog services); s.name stays the key for API calls and typed confirmations.
+const label = (s) => (s.label ? tr(s.label) : s.name);
 // Services on this box (read-only status) + discovery for admins.
 async function draw(el, c, compact) {
   const d = await c.api('/status');
   if (!d.services.length) { el.innerHTML = `<p class="muted">${c.esc(c.t('none'))}</p>`; return d; }
-  if (compact) { el.innerHTML = d.services.map((s) => `<div class="row"><span class="dot ${s.up ? 'ok' : 'bad'}"></span>${c.esc(s.name)}<span class="spacer"></span><span class="muted">${s.uptime == null ? '' : s.uptime + '%'}</span></div>`).join(''); return d; }
+  if (compact) { el.innerHTML = d.services.map((s) => `<div class="row"><span class="dot ${s.up ? 'ok' : 'bad'}"></span>${c.esc(label(s))}<span class="spacer"></span><span class="muted">${s.uptime == null ? '' : s.uptime + '%'}</span></div>`).join(''); return d; }
   const admin = c.isAdmin;
   const acts = (s, i) => {
     if (!admin) return '';
@@ -13,13 +15,13 @@ async function draw(el, c, compact) {
     if (!s.manageable) return edit;
     return ['start', 'restart', 'stop'].map((a) => `<button data-a="${a}" data-i="${i}">${c.esc(c.t(a))}</button>`).join(' ') + ' ' + edit;
   };
-  el.innerHTML = `<table><tr><th></th><th>${c.esc(c.t('name'))}</th><th>${c.esc(c.t('purpose'))}</th><th>${c.esc(c.t('used_by'))}</th><th>${c.esc(c.t('http'))}</th><th>${c.esc(c.t('unit'))}</th><th class="num">${c.esc(c.t('latency'))}</th><th class="num">${c.esc(c.t('uptime'))}</th><th class="num">${c.esc(c.t('requests_24h'))}</th><th>${c.esc(c.t('models'))}</th>${admin ? '<th></th>' : ''}</tr>${d.services.map((s, i) => `<tr><td><span class="dot ${s.up ? 'ok' : 'bad'}"></span></td><td>${c.esc(s.name)}${s.catalog ? ` <span class="chip">${c.esc(c.t('managed_by_lai'))}</span>` : ''}${s.plugin ? ` <a class="chip" href="#/p/catalog">plugin</a>` : ''}</td><td class="muted">${c.esc(tr(s.purpose) || '–')}</td><td>${(s.used_by || []).length ? s.used_by.map((u) => `<span class="chip">${c.esc(u === '@local' ? c.t('local') : u)}</span>`).join(', ') : '<span class="muted">–</span>'}</td><td>${s.http ?? '–'}</td><td>${c.esc(s.unit ?? '–')}</td><td class="num">${c.fmt.ms(s.latency_ms)}</td><td class="num">${s.uptime == null ? '–' : s.uptime + '%'}</td><td class="num">${c.fmt.num(s.requests_24h)}</td><td>${s.models.map((m) => `<span class="chip">${c.esc(m)}</span>`).join('')}</td>${admin ? `<td>${acts(s, i)}</td>` : ''}</tr>`).join('')}</table>`;
+  el.innerHTML = `<table><tr><th></th><th>${c.esc(c.t('name'))}</th><th>${c.esc(c.t('purpose'))}</th><th>${c.esc(c.t('used_by'))}</th><th>${c.esc(c.t('http'))}</th><th>${c.esc(c.t('unit'))}</th><th class="num">${c.esc(c.t('latency'))}</th><th class="num">${c.esc(c.t('uptime'))}</th><th class="num">${c.esc(c.t('requests_24h'))}</th><th>${c.esc(c.t('models'))}</th>${admin ? '<th></th>' : ''}</tr>${d.services.map((s, i) => `<tr><td><span class="dot ${s.up ? 'ok' : 'bad'}"></span></td><td>${c.esc(label(s))}${s.catalog ? ` <span class="chip">${c.esc(c.t('managed_by_lai'))}</span>` : ''}${s.plugin ? ` <a class="chip" href="#/p/catalog">${c.esc(c.t('plugin'))}</a>` : ''}</td><td class="muted">${c.esc(tr(s.purpose) || '–')}</td><td>${(s.used_by || []).length ? s.used_by.map((u) => `<span class="chip">${c.esc(u === '@local' ? c.t('local') : u)}</span>`).join(', ') : '<span class="muted">–</span>'}</td><td>${s.http ?? '–'}</td><td>${c.esc(s.unit ?? '–')}</td><td class="num">${c.fmt.ms(s.latency_ms)}</td><td class="num">${s.uptime == null ? '–' : s.uptime + '%'}</td><td class="num">${c.fmt.num(s.requests_24h)}</td><td>${s.models.map((m) => `<span class="chip">${c.esc(m)}</span>`).join('')}</td>${admin ? `<td>${acts(s, i)}</td>` : ''}</tr>`).join('')}</table>`;
   el.querySelectorAll('button[data-a]').forEach((b) => (b.onclick = async () => {
     const s = d.services[+b.dataset.i];
     const action = b.dataset.a;
     if (!(await c.confirmTyped(c.t('action_confirm').replace('{action}', c.t(action).toLowerCase()), s.name))) return;
     b.disabled = true;
-    try { await c.api('/action', { body: { name: s.name, action, confirm: s.name } }); c.toast(`${s.name}: ${c.t(action)} ✓`); } catch (e) { c.toast(c.errText(e)); }
+    try { await c.api('/action', { body: { name: s.name, action, confirm: s.name } }); c.toast(`${label(s)}: ${c.t(action)} ✓`); } catch (e) { c.toast(c.errText(e)); }
     draw(el, c, false).catch(() => {});
   }));
   el.querySelectorAll('button[data-e]').forEach((b) => (b.onclick = () => {

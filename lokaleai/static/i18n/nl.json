@@ -8,7 +8,7 @@
   "current_password": "Huidig wachtwoord", "new_password": "Nieuw wachtwoord (min. 10)", "save": "Opslaan", "saved": "Opgeslagen",
   "oidc_text": "Optioneel: koppel je account zodat je ook met single sign-on kunt aanmelden. Lokaal aanmelden blijft werken.",
   "oidc_linked": "Gekoppeld", "oidc_link": "Account koppelen", "unlink": "Ontkoppelen",
-  "plugins": "Plugins", "enabled": "Aan", "external": "extern", "users": "Gebruikers", "audit": "Auditlog",
+  "plugins": "Plugins", "plugin": "plugin", "model": "Model", "enabled": "Aan", "external": "extern", "users": "Gebruikers", "audit": "Auditlog",
   "install_plugin": "Plugin installeren", "install": "Installeren", "install_hint": "Zip met manifest.json, plugin.py en ui.js. Herstart daarna om hem te laden.",
   "external_off": "Externe plugins installeren staat uit (LAI_ALLOW_EXTERNAL_PLUGINS).", "installed": "Plugin {id} geïnstalleerd. Herstart om hem te laden.",
   "restart": "Herstarten", "restarting": "Bezig met herstarten…", "role": "Rol", "role_admin": "Beheerder", "role_viewer": "Kijker",
