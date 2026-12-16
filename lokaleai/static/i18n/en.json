@@ -8,7 +8,7 @@
   "current_password": "Current password", "new_password": "New password (min. 10)", "save": "Save", "saved": "Saved",
   "oidc_text": "Optional: link your account so you can also log in with single sign-on. Local login keeps working.",
   "oidc_linked": "Linked", "oidc_link": "Link account", "unlink": "Unlink",
-  "plugins": "Plugins", "enabled": "Enabled", "external": "external", "users": "Users", "audit": "Audit log",
+  "plugins": "Plugins", "plugin": "plugin", "model": "Model", "enabled": "Enabled", "external": "external", "users": "Users", "audit": "Audit log",
   "install_plugin": "Install plugin", "install": "Install", "install_hint": "Zip with manifest.json, plugin.py and ui.js. Restart afterwards to load it.",
   "external_off": "Installing external plugins is off (LAI_ALLOW_EXTERNAL_PLUGINS).", "installed": "Plugin {id} installed. Restart to load it.",
   "restart": "Restart", "restarting": "Restarting…", "role": "Role", "role_admin": "Administrator", "role_viewer": "Viewer",

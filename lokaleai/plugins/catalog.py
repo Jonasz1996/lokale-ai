@@ -315,7 +315,8 @@ class CatalogPlugin(Plugin):
             url = f"http://127.0.0.1:{port}{health}" if port and health else ""
         name = m["name"].get("en") if isinstance(m.get("name"), dict) else m["id"]
         desc = m.get("description") or {}
-        purpose = prev.get("purpose") or (desc.get("en", "") if isinstance(desc, dict) else "")
+        # Empty purpose: the Services page shows the manifest description in the UI language.
+        purpose = prev.get("purpose") or ("" if isinstance(desc, dict) else str(desc))
         services.append({"name": prev.get("name") or name, "url": url, "unit": "", "client": prev.get("client") or name,
                          "catalog": m["id"], "purpose": purpose})  # fmt: skip
         stored["services"] = services

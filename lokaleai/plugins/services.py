@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import re
 import socket
@@ -204,6 +205,26 @@ def known_item(svc: dict) -> dict | None:
         if item["name"].lower() == name or (svc.get("unit") and unit_matches(svc["unit"], item["units"])):
             return item
     return None
+
+
+@functools.cache
+def _catalog_manifests() -> dict[str, dict]:
+    from .catalog import load_catalog  # lazy: the catalog plugin imports this module
+
+    return load_catalog()
+
+
+def catalog_text(svc: dict) -> dict:
+    """Bilingual {en, nl} name and purpose for a service installed from the catalog (from its manifest)."""
+    m = _catalog_manifests().get(svc.get("catalog") or "") or {}
+    return {k: m[f] for k, f in (("name", "name"), ("purpose", "description")) if isinstance(m.get(f), dict)}
+
+
+def bilingual(value, default: dict | None):
+    """Use the {en, nl} default when the stored text is empty or still the English default (set by older versions)."""
+    if default and (not value or value == default.get("en")):
+        return default
+    return value
 
 
 async def unit_active(unit: str) -> str:
@@ -485,7 +506,10 @@ class ServicesPlugin(Plugin):
                 res["protected"] = is_protected(svc, self.config(c).get("protected") or [])
                 res["manageable"] = bool(svc.get("unit") or svc.get("catalog") or adopt_stack(svc)) and not res["protected"]
                 res["catalog"] = svc.get("catalog")
-                res["purpose"] = svc.get("purpose") or auto_purpose(svc)
+                ct = catalog_text(svc)
+                res["purpose"] = bilingual(svc.get("purpose"), ct.get("purpose")) or auto_purpose(svc)
+                if ct.get("name") and svc.get("name") == ct["name"].get("en"):
+                    res["label"] = ct["name"]  # shown in the UI language; "name" stays the stable key
                 res["plugin"] = svc.get("catalog") or plugin_for(svc)
                 res["used_by_manual"] = svc.get("used_by") or ""
                 res["used_by"] = [u for u in (svc.get("used_by") or "").split(",") if u.strip()]

@@ -6,7 +6,7 @@ async function draw(el, c, compact) {
   let html = `<div class="stats"><div class="stat"><div class="v">${s.models.length}</div><div class="l">${c.esc(c.t('loaded'))}</div></div><div class="stat"><div class="v">${c.fmt.bytes(vram)}</div><div class="l">${c.esc(c.t('vram'))}</div></div><div class="stat"><div class="v">${c.esc(s.version || '–')}</div><div class="l">${c.esc(c.t('version'))}</div></div></div>`;
   if (!s.models.length) html += `<p class="muted">${c.esc(c.t('none_loaded'))}</p>`;
   else {
-    html += `<table><tr><th>Model</th><th class="num">${c.esc(c.t('vram'))}</th>${compact ? '' : `<th>${c.esc(c.t('until'))}</th><th>${c.esc(c.t('used_by'))}</th><th></th>`}</tr>`;
+    html += `<table><tr><th>${c.esc(c.t('model'))}</th><th class="num">${c.esc(c.t('vram'))}</th>${compact ? '' : `<th>${c.esc(c.t('until'))}</th><th>${c.esc(c.t('used_by'))}</th><th></th>`}</tr>`;
     for (const m of s.models) {
       html += `<tr><td>${c.esc(m.name)}<div class="muted">${c.esc([m.details?.parameter_size, m.details?.quantization_level].filter(Boolean).join(' · '))}</div></td><td class="num">${c.fmt.bytes(m.size_vram)}${m.size > m.size_vram ? `<div class="muted">CPU ${c.fmt.bytes(m.size - m.size_vram)}</div>` : ''}</td>`;
       if (!compact) html += `<td>${c.esc(c.fmt.time(m.expires_at))}</td><td>${m.used_by.map((u) => `<span class="chip">${c.esc(u)}</span>`).join('') || '–'}</td><td>${c.isAdmin ? `<button class="danger" data-unload="${c.esc(m.name)}">${c.esc(c.t('unload'))}</button>` : ''}</td>`;

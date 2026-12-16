@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.6
+
+Web app fully bilingual (EN/NL):
+
+- Services installed from the catalog show their name and "Used for" text in the UI language (was always English). Existing installs switch automatically; text you wrote yourself stays as it is.
+- The last fixed labels in the UI are translated too ("plugin" chip on Services, "Model" column on Models and Ollama).
+- New test `tests/test_i18n.py` keeps the EN and NL texts in step: core dictionaries, plugin texts, catalog manifests and every `t('…')` key used in the UI.
+
 ## 0.3.5
 
 - Ollama plugin (and `--with-ollama`): installs `zstd` and `curl` with apt when missing; the official installer needs zstd on a bare Debian.
