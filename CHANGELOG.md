@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.7
+
+Server and installer fully bilingual (EN/NL):
+
+- Audit log on the Admin page shows every action in the UI language (was the raw code such as `catalog_install`); the code stays visible as a tooltip.
+- Errors that carry tool output are no longer English-only: a failed plugin install, update, removal or service action shows "Failed"/"Mislukt" followed by the exit code and the relevant output lines, and errors passed on from Ollama start with "Ollama returned an error"/"Ollama gaf een fout". A bare 404 from the API is translated too.
+- Model downloads show their progress ("Fetching manifest", "Downloading", "Verifying", ...) in the UI language instead of Ollama's English status lines.
+- Installer (`install.sh`, and the one-line `get.sh`) speaks English or Dutch: it follows `LAI_LANG` or the system locale (`nl_*`), or choose with `--lang en|nl` (alias `--taal`). `--help` is available in both languages.
+- Container image: published as `ghcr.io/jbogaert-labs/lokale-ai` with both `v<version>` and `latest` tags; docker-compose.yml and the docs point to the organisation image (was the old `jonasz1996` image).
+- New tests keep audit actions and error codes translated in both languages.
+
 ## 0.3.6
 
 Web app fully bilingual (EN/NL):

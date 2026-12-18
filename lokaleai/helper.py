@@ -249,6 +249,20 @@ def main() -> None:
         server.server_close()
 
 
+def failure_text(res: dict) -> str:
+    """Readable reason for a failed helper job: the error code, else the lines that say what went wrong
+    (an installer's last progress line such as ">>> Installing ..." alone looks like it is still busy)."""
+    if res.get("error"):
+        return str(res["error"])
+    lines = [ln.strip() for ln in (res.get("out") or "").splitlines() if ln.strip()]
+    bad = [ln for ln in lines if any(w in ln.lower() for w in ("error", "failed", "fatal", "not found", "denied", "requires"))]
+    pick = bad[-3:] or lines[-3:]
+    code = res.get("code")
+    # "failed:<detail>": the UI shows "Failed"/"Mislukt" in its language, then the tool output as it is.
+    parts = ([f"exit {code}"] if code not in (None, 0) else []) + pick
+    return ("failed:" + " | ".join(parts))[:400] if parts else "failed"
+
+
 async def call(socket_path: str, req: dict, timeout: float = 1900) -> dict:
     """Client side, used by the web app."""
     import asyncio

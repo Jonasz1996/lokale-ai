@@ -170,7 +170,7 @@ def create_app(settings: Settings | None = None, start_background: bool = True) 
     def external_ui(pid: str, _: User = Depends(current_user), c: Context = Depends(ctx)):
         p = c.plugins.plugins.get(pid)
         if not PLUGIN_ID.match(pid) or p is None or p.builtin or not p.ui_path or not p.ui_path.exists():
-            raise HTTPException(404)
+            raise HTTPException(404, "not_found")
         return FileResponse(p.ui_path, media_type="text/javascript")
 
     @app.post("/api/restart")

@@ -86,6 +86,14 @@ class ModelsPlugin(Plugin):
                 "Ollama's log does not say which model a client used. Turn on the metering proxy (Usage) to see it here."
             ),
             "not_enough": "Not enough free disk space",
+            "ps_starting": "Starting",
+            "ps_manifest": "Fetching manifest",
+            "ps_downloading": "Downloading",
+            "ps_verifying": "Verifying",
+            "ps_writing": "Writing manifest",
+            "ps_cleanup": "Cleaning up",
+            "ps_success": "Done",
+            "ps_error": "Failed",
         },
         "nl": {
             "library": "Gedownloade modellen",
@@ -110,6 +118,14 @@ class ModelsPlugin(Plugin):
                 "Het Ollama-log zegt niet welk model een client gebruikte. Zet de meetproxy aan (Gebruik) om het hier te zien."
             ),
             "not_enough": "Niet genoeg vrije schijfruimte",
+            "ps_starting": "Starten",
+            "ps_manifest": "Manifest ophalen",
+            "ps_downloading": "Downloaden",
+            "ps_verifying": "Controleren",
+            "ps_writing": "Manifest wegschrijven",
+            "ps_cleanup": "Opruimen",
+            "ps_success": "Klaar",
+            "ps_error": "Mislukt",
         },
     }
 
@@ -201,7 +217,7 @@ class ModelsPlugin(Plugin):
             )
             c.db.audit(user.username, "model_delete", {"model": body.model, "status": res.status_code})
             if res.status_code != 200:
-                raise HTTPException(502, res.text[:300])
+                raise HTTPException(502, "ollama_error:" + res.text[:300])
             return {"ok": True}
 
         return r
@@ -232,6 +248,6 @@ async def _pull(c: Context, model: str) -> None:
         if st["status"] != "error":
             st["status"] = "success"
     except Exception as exc:  # noqa: BLE001
-        st.update(status="error", error=type(exc).__name__)
+        st.update(status="error", error="ollama_error:" + type(exc).__name__)
     finally:
         st["finished"] = time.time()

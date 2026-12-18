@@ -58,8 +58,14 @@ function toast(msg) {
 }
 function errText(e) {
   const d = String(e?.detail ?? '');
-  const [code, arg] = d.split(':', 2);
-  if (/^[a-z_0-9]+$/.test(code) && t('err.' + code) !== 'err.' + code) return t('err.' + code, { key: arg || '' });
+  const i = d.indexOf(':');
+  const code = i < 0 ? d : d.slice(0, i);
+  const arg = i < 0 ? '' : d.slice(i + 1).trim();
+  if (/^[a-z_0-9]+$/.test(code) && t('err.' + code) !== 'err.' + code) {
+    const tpl = t('err.' + code);
+    // Codes with a free-form tail (installer output, an error from Ollama): translated text, then the tail.
+    return tpl.includes('{key}') ? t('err.' + code, { key: arg }) : arg ? `${tpl}: ${arg}` : tpl;
+  }
   return d || String(e);
 }
 
@@ -262,7 +268,12 @@ async function adminPage() {
   };
   drawUsers().catch((e) => (ub.textContent = errText(e)));
   const rows = await api('/api/audit?limit=100').catch(() => []);
-  $('#audit', main).innerHTML = `<table><tr><th>${esc(t('when'))}</th><th>${esc(t('who'))}</th><th>${esc(t('action'))}</th><th></th></tr>${rows.map((r) => `<tr><td>${esc(fmt.time(r.ts))}</td><td>${esc(r.username || '')}</td><td>${esc(r.action)}</td><td class="mono">${esc(r.detail || '')}</td></tr>`).join('')}</table>`;
+  $('#audit', main).innerHTML = `<table><tr><th>${esc(t('when'))}</th><th>${esc(t('who'))}</th><th>${esc(t('action'))}</th><th></th></tr>${rows.map((r) => `<tr><td>${esc(fmt.time(r.ts))}</td><td>${esc(r.username || '')}</td><td title="${esc(r.action)}">${esc(auditText(r.action))}</td><td class="mono">${esc(r.detail || '')}</td></tr>`).join('')}</table>`;
+}
+
+function auditText(action) {
+  const k = 'audit.' + action;
+  return t(k) !== k ? t(k) : action;
 }
 
 async function aboutPage() {

@@ -19,7 +19,7 @@ async function draw(root, c) {
     let h = `<div class="card"><h2>${c.esc(L(m.name))}</h2><p class="muted">${c.esc(L(m.description))}</p>
       <p>${chips.map((x) => `<span class="chip">${c.esc(x)}</span>`).join(' ')} <span class="chip mono">${c.esc(m.image)}</span></p>`;
     if (busy) return h + `<p>${c.esc(c.t('busy'))}</p></div>`;
-    if (job && job.status === 'error') h += `<p class="err">${c.esc(job.error || 'error')}</p>`;
+    if (job && job.status === 'error') h += `<p class="err">${c.esc(c.errText({ detail: job.error || 'failed' }))}</p>`;
     if (m.kind === 'adopt' || (m.kind !== 'adopt' && !m.installed && m.present && m.present.running)) {
       if (m.present && m.present.running) {
         h += `<p><span class="dot ok"></span>${c.esc(c.t('present'))}${m.present.ports.length ? ` · ${c.esc(c.t('port'))} ${m.present.ports.join(', ')}` : ''}</p>`;

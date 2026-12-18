@@ -60,7 +60,7 @@ jobs:
           sudo grep -q '^LAI_RETENTION_DAYS=7$' /etc/lokale-ai.env
           sudo test -f /root/lokale-ai-admin.txt
           sudo /opt/lokale-ai/current/venv/bin/python -m lokaleai.helper --check | grep -q '"ok": true'
-          sudo ./deploy/install.sh --no-firewall --managed-by clusterforge
+          sudo ./deploy/install.sh --no-firewall --managed-by clusterforge --lang nl
           sudo grep -q '^LAI_MANAGED_BY=clusterforge$' /etc/lokale-ai.env
           sudo /opt/lokale-ai/current/deploy/install.sh --terug
           curl -fsS http://127.0.0.1:8095/healthz

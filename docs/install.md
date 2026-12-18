@@ -42,6 +42,8 @@ password (`--admin-user NAME` chooses the name on a new install). Settings live 
 
 Roll back to the previous version (database included): `sudo /opt/lokale-ai/current/deploy/install.sh --terug`.
 Remove: `sudo /opt/lokale-ai/current/deploy/install.sh --verwijder` (data kept; add `--purge` to delete it).
+
+The installer speaks English or Dutch: it follows `LAI_LANG` or the system locale (`nl_*` gives Dutch), and `--lang en|nl` (alias `--taal`) picks one, also for the one-line install (`sudo bash -s -- --lang nl`).
 Settings without editing the file: `--set LAI_PUBLIC_URL=https://...` (repeatable).
 
 Managed by ClusterForge: see [docs/clusterforge.md](clusterforge.md) ([Nederlands](clusterforge.nl.md)).
@@ -50,7 +52,7 @@ Managed by ClusterForge: see [docs/clusterforge.md](clusterforge.md) ([Nederland
 
 ```bash
 docker run -d --name lokale-ai --network host --gpus all -v lokale-ai:/data \
-  -e LAI_PROXY_ENABLED=1 ghcr.io/jonasz1996/lokale-ai:v<version>
+  -e LAI_PROXY_ENABLED=1 ghcr.io/jbogaert-labs/lokale-ai:v<version>
 ```
 
 ## Metering proxy
