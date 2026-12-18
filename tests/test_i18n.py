@@ -91,3 +91,32 @@ def test_catalog_service_texts_follow_ui_language():
     assert bilingual(ct["purpose"]["en"], ct["purpose"]) == ct["purpose"]  # stored by older versions
     assert bilingual("My own text", ct["purpose"]) == "My own text"
     assert catalog_text({"name": "manual"}) == {}
+
+
+def test_audit_actions_translated():
+    """The audit log on the Admin page shows every action in the UI language."""
+    actions: set[str] = set()
+    for f in PKG.rglob("*.py"):
+        for call in re.findall(r"\baudit\(([^\n]*)", f.read_text()):
+            action = call.split(",", 1)[1] if "," in call else ""
+            action = re.split(r",\s*[{)]|\)\s*$", action)[0]  # up to the detail dict
+            actions |= set(re.findall(r'"([a-z_]+)"', action))  # also "a" if x else "b"
+    actions |= {f"service_{a}" for a in ("start", "stop", "restart")}  # f"service_{body.action}"
+    assert {"login", "plugin_enabled", "plugin_disabled", "catalog_remove"} <= actions
+    d = core()
+    for lang in LANGS:
+        missing = sorted(a for a in actions if f"audit.{a}" not in d[lang])
+        assert not missing, (lang, missing)
+
+
+def test_error_tails_keep_translated_code():
+    """Free-form errors (installer output, Ollama) start with a translated code."""
+    from lokaleai.helper import failure_text
+
+    d = core()
+    assert failure_text({"ok": False, "code": 1, "out": "boom"}).split(":", 1)[0] == "failed"
+    for f in (PKG / "plugins").glob("*.py"):
+        s = f.read_text()
+        assert "HTTPException(502, res.text" not in s, f.name
+        assert '"failed")[-300:]' not in s, f.name
+    assert all(f"err.{c}" in d[lang] for c in ("failed", "ollama_error") for lang in LANGS)

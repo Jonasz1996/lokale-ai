@@ -50,5 +50,17 @@
   "err.helper_error": "De root-helper gaf een fout", "err.refused": "Geweigerd door de root-helper",
   "err.not_compose": "Geen Docker Compose-app", "err.bad_request": "Ongeldig verzoek", "err.unknown_op": "Onbekende actie",
   "err.network": "Geen verbinding met de server",
-  "no_ollama": "Ollama is niet bereikbaar. Installeer het als plugin, of zet LAI_OLLAMA_URL als het ergens anders draait."
+  "no_ollama": "Ollama is niet bereikbaar. Installeer het als plugin, of zet LAI_OLLAMA_URL als het ergens anders draait.",
+  "err.failed": "Mislukt", "err.ollama_error": "Ollama gaf een fout",
+  "audit.bootstrap_admin": "Eerste beheerder aangemaakt bij installatie", "audit.setup_admin": "Eerste beheerder ingesteld", "audit.login": "Aangemeld",
+  "audit.login_failed": "Aanmelden mislukt", "audit.login_oidc": "Aangemeld met SSO", "audit.totp_enabled": "MFA aangezet",
+  "audit.password_changed": "Wachtwoord gewijzigd", "audit.oidc_linked": "SSO-account gekoppeld", "audit.oidc_unlinked": "SSO-account ontkoppeld",
+  "audit.user_added": "Gebruiker toegevoegd", "audit.user_deleted": "Gebruiker verwijderd", "audit.plugin_enabled": "Plugin aangezet",
+  "audit.plugin_disabled": "Plugin uitgezet", "audit.plugin_config": "Plugin-instellingen opgeslagen", "audit.plugin_installed": "Externe plugin geïnstalleerd",
+  "audit.restart": "App herstart", "audit.update_requested": "Update aangevraagd", "audit.services_tidy": "Dienstenlijst automatisch opgeruimd",
+  "audit.service_start": "Dienst gestart", "audit.service_stop": "Dienst gestopt", "audit.service_restart": "Dienst herstart",
+  "audit.services_added": "Diensten toegevoegd", "audit.service_edited": "Dienst aangepast", "audit.service_forgotten": "Dienst uit de lijst gehaald",
+  "audit.model_pull": "Model downloaden gestart", "audit.model_delete": "Model verwijderd", "audit.model_load": "Model geladen",
+  "audit.model_unload": "Model ontladen", "audit.catalog_install": "Plugin geïnstalleerd uit de catalogus", "audit.catalog_configure": "Catalogusplugin opnieuw ingesteld",
+  "audit.catalog_update": "Catalogusplugin bijgewerkt", "audit.catalog_remove": "Catalogusplugin verwijderd"
 }

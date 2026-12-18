@@ -2,7 +2,7 @@
 # so per-client counts come from the metering proxy here.
 services:
   lokale-ai:
-    image: ghcr.io/jonasz1996/lokale-ai:v0.2.2
+    image: ghcr.io/jbogaert-labs/lokale-ai:v0.3.7  # or :latest
     restart: unless-stopped
     network_mode: host
     environment:

@@ -24,7 +24,7 @@ GitHub release of `jbogaert-labs/lokale-ai` (public repo), tag `v<version>`:
 
 * `lokale-ai-bundle-<version>.tar.gz` + `lokale-ai-bundle-<version>.tar.gz.sha256`
   (source + wheels for Python 3.11-3.13 on x86_64 and aarch64)
-* Container image `ghcr.io/jonasz1996/lokale-ai:v<version>` (no root helper/catalog inside a container)
+* Container image `ghcr.io/jbogaert-labs/lokale-ai:v<version>` (no root helper/catalog inside a container)
 
 The role pins a version (spec parameter `version`, e.g. `0.3.3`), never `latest`.
 

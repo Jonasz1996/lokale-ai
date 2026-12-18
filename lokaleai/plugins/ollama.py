@@ -130,7 +130,7 @@ class OllamaPlugin(Plugin):
             )
             c.db.audit(user.username, "model_load", {"model": body.model, "status": res.status_code})
             if res.status_code != 200:
-                raise HTTPException(502, res.text[:300])
+                raise HTTPException(502, "ollama_error:" + res.text[:300])
             return {"ok": True}
 
         @r.post("/unload")
@@ -144,7 +144,7 @@ class OllamaPlugin(Plugin):
             )
             c.db.audit(user.username, "model_unload", {"model": body.model, "status": res.status_code})
             if res.status_code != 200:
-                raise HTTPException(502, res.text[:300])
+                raise HTTPException(502, "ollama_error:" + res.text[:300])
             return {"ok": True}
 
         return r

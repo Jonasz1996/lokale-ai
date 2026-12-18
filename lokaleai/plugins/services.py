@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from ..context import Context, User, ctx, current_user, require_admin
 from ..helper import call as helper_call
+from ..helper import failure_text
 from . import Plugin
 from .detect import CATALOG, LOCAL_CLIENT, listening_ports, running_units, suggest, unit_matches
 
@@ -541,7 +542,7 @@ class ServicesPlugin(Plugin):
             res = await helper_call(c.settings.helper_socket, req, timeout=300)
             c.db.audit(user.username, f"service_{body.action}", {"name": body.name, "ok": res.get("ok")})
             if not res.get("ok"):
-                raise HTTPException(502, res.get("error") or (res.get("out") or "failed")[-300:])
+                raise HTTPException(502, failure_text(res))
             return {"ok": True}
 
         @r.get("/detect")

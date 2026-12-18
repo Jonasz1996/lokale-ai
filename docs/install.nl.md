@@ -45,6 +45,8 @@ staan in `/etc/lokale-ai.env` (zie [deploy/lokale-ai.env.example](https://github
 
 Terug naar de vorige versie (met database): `sudo /opt/lokale-ai/current/deploy/install.sh --terug`.
 Verwijderen: `sudo /opt/lokale-ai/current/deploy/install.sh --verwijder` (gegevens blijven; `--purge` wist ze ook).
+
+De installer spreekt Nederlands of Engels: hij volgt `LAI_LANG` of de systeemtaal (`nl_*` geeft Nederlands), en `--lang en|nl` (alias `--taal`) kiest er een, ook bij de installatie in één regel (`sudo bash -s -- --lang nl`).
 Instellingen zonder het bestand te bewerken: `--set LAI_PUBLIC_URL=https://...` (meermaals te gebruiken).
 
 Beheerd door ClusterForge: zie [docs/clusterforge.nl.md](clusterforge.nl.md).
@@ -53,7 +55,7 @@ Beheerd door ClusterForge: zie [docs/clusterforge.nl.md](clusterforge.nl.md).
 
 ```bash
 docker run -d --name lokale-ai --network host --gpus all -v lokale-ai:/data \
-  -e LAI_PROXY_ENABLED=1 ghcr.io/jonasz1996/lokale-ai:v<versie>
+  -e LAI_PROXY_ENABLED=1 ghcr.io/jbogaert-labs/lokale-ai:v<versie>
 ```
 
 ## Meetproxy

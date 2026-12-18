@@ -25,7 +25,7 @@ GitHub-release van `jbogaert-labs/lokale-ai` (publieke repo), tag `v<versie>`:
 
 * `lokale-ai-bundle-<versie>.tar.gz` + `lokale-ai-bundle-<versie>.tar.gz.sha256`
   (broncode + wheels voor Python 3.11-3.13 op x86_64 en aarch64)
-* Container-image `ghcr.io/jonasz1996/lokale-ai:v<versie>` (zonder root-helper/catalogus in een container)
+* Container-image `ghcr.io/jbogaert-labs/lokale-ai:v<versie>` (zonder root-helper/catalogus in een container)
 
 De rol pint een versie (spec-parameter `version`, bv. `0.3.3`), nooit `latest`.
 

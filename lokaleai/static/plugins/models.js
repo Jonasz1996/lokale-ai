@@ -18,6 +18,15 @@ async function list(el, c) {
   return d;
 }
 
+// Ollama reports pull progress in English ("pulling manifest", "pulling 6a0746a1ec1a", ...): show it in the UI language.
+function pullStatus(status, c) {
+  const s = String(status || '');
+  const known = [['starting', 'ps_starting'], ['success', 'ps_success'], ['error', 'ps_error'], ['pulling manifest', 'ps_manifest'],
+    ['pulling ', 'ps_downloading'], ['downloading', 'ps_downloading'], ['verifying', 'ps_verifying'], ['writing', 'ps_writing'], ['removing', 'ps_cleanup']];
+  const hit = known.find(([p]) => s === p || s.startsWith(p));
+  return hit ? c.t(hit[1]) : s;
+}
+
 async function pulls(el, c) {
   const p = await c.api('/pulls');
   const items = Object.entries(p);
@@ -26,7 +35,7 @@ async function pulls(el, c) {
   el.innerHTML = `<h2>${c.esc(c.t('progress'))}</h2>` + items.map(([m, s]) => {
     const pct = s.total ? Math.round((s.completed / s.total) * 100) : 0;
     if (!['success', 'error'].includes(s.status)) busy = true;
-    return `<div class="row"><strong>${c.esc(m)}</strong><span class="muted">${c.esc(s.status)}${s.error ? ': ' + c.esc(s.error) : ''}</span><span class="spacer"></span><span>${s.total ? `${c.fmt.bytes(s.completed)} / ${c.fmt.bytes(s.total)}` : ''}</span></div><div class="bar"><div data-pct="${pct}"></div></div>`;
+    return `<div class="row"><strong>${c.esc(m)}</strong><span class="muted">${c.esc(pullStatus(s.status, c))}${s.error ? ': ' + c.esc(c.errText({ detail: s.error })) : ''}</span><span class="spacer"></span><span>${s.total ? `${c.fmt.bytes(s.completed)} / ${c.fmt.bytes(s.total)}` : ''}</span></div><div class="bar"><div data-pct="${pct}"></div></div>`;
   }).join('');
   el.querySelectorAll('[data-pct]').forEach((b) => (b.style.width = b.dataset.pct + '%'));
   return busy;

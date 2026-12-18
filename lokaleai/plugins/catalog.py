@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from ..context import Context, User, ctx, current_user, require_admin
 from ..helper import call as helper_call
+from ..helper import failure_text
 from . import Plugin
 from .detect import listening_ports
 from .services import unit_active
@@ -79,19 +80,6 @@ async def presence(m: dict, ports: set[int]) -> dict:
     port_hits = [p for p in det.get("ports") or [] if p in ports]
     running = any(v == "active" for v in units.values()) or bool(port_hits)
     return {"running": running, "units": units, "ports": port_hits}
-
-
-def failure_text(res: dict) -> str:
-    """Readable reason for a failed helper job: the error code, else the lines that say what went wrong
-    (an installer's last progress line such as ">>> Installing ..." alone looks like it is still busy)."""
-    if res.get("error"):
-        return str(res["error"])
-    lines = [ln.strip() for ln in (res.get("out") or "").splitlines() if ln.strip()]
-    bad = [ln for ln in lines if any(w in ln.lower() for w in ("error", "failed", "fatal", "not found", "denied", "requires"))]
-    pick = bad[-3:] or lines[-3:]
-    code = res.get("code")
-    head = f"Failed (exit {code})" if code not in (None, 0) else "Failed"
-    return (head + ": " + " | ".join(pick))[:400] if pick else head
 
 
 class InstallIn(BaseModel):
@@ -235,7 +223,7 @@ class CatalogPlugin(Plugin):
             res = await helper_call(c.settings.helper_socket, {"op": "configure", "id": body.id, "env": env}, timeout=1900)
             c.db.audit(user.username, "catalog_configure", {"id": body.id, "keys": sorted(env), "ok": res.get("ok")})
             if not res.get("ok"):
-                raise HTTPException(502, res.get("error") or (res.get("out") or "failed")[-300:])
+                raise HTTPException(502, failure_text(res))
             installed[body.id]["env"] = public_env(m, env, installed[body.id].get("env"))
             c.db.set_setting("catalog.installed", installed)
             self._add_service(c, m, installed[body.id]["env"])
@@ -277,7 +265,7 @@ class CatalogPlugin(Plugin):
             res = await helper_call(c.settings.helper_socket, req)
             c.db.audit(user.username, "catalog_remove", {"id": body.id, "purge": body.purge, "ok": res.get("ok")})
             if not res.get("ok") and res.get("error") != "not_installed":
-                raise HTTPException(502, res.get("error") or (res.get("out") or "failed")[-300:])
+                raise HTTPException(502, failure_text(res))
             installed = self._installed(c)
             installed.pop(body.id, None)
             c.db.set_setting("catalog.installed", installed)

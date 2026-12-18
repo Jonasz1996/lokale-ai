@@ -50,4 +50,6 @@ jobs:
         with:
           push: true
           platforms: linux/amd64,linux/arm64
-          tags: ${{ steps.img.outputs.name }}:${{ steps.ver.outputs.tag }}
+          tags: |
+            ${{ steps.img.outputs.name }}:${{ steps.ver.outputs.tag }}
+            ${{ steps.img.outputs.name }}:latest

@@ -47,5 +47,17 @@
   "err.helper_error": "The root helper gave an error", "err.refused": "Refused by the root helper",
   "err.not_compose": "Not a Docker Compose app", "err.bad_request": "Invalid request", "err.unknown_op": "Unknown action",
   "err.network": "No connection to the server",
-  "no_ollama": "Ollama is not reachable. Install it as a plugin, or set LAI_OLLAMA_URL if it runs elsewhere."
+  "no_ollama": "Ollama is not reachable. Install it as a plugin, or set LAI_OLLAMA_URL if it runs elsewhere.",
+  "err.failed": "Failed", "err.ollama_error": "Ollama returned an error",
+  "audit.bootstrap_admin": "First admin created at install", "audit.setup_admin": "First admin set up", "audit.login": "Logged in",
+  "audit.login_failed": "Login failed", "audit.login_oidc": "Logged in with SSO", "audit.totp_enabled": "MFA turned on",
+  "audit.password_changed": "Password changed", "audit.oidc_linked": "SSO account linked", "audit.oidc_unlinked": "SSO account unlinked",
+  "audit.user_added": "User added", "audit.user_deleted": "User deleted", "audit.plugin_enabled": "Plugin turned on",
+  "audit.plugin_disabled": "Plugin turned off", "audit.plugin_config": "Plugin settings saved", "audit.plugin_installed": "External plugin installed",
+  "audit.restart": "App restarted", "audit.update_requested": "Update requested", "audit.services_tidy": "Service list tidied automatically",
+  "audit.service_start": "Service started", "audit.service_stop": "Service stopped", "audit.service_restart": "Service restarted",
+  "audit.services_added": "Services added", "audit.service_edited": "Service edited", "audit.service_forgotten": "Service removed from the list",
+  "audit.model_pull": "Model download started", "audit.model_delete": "Model deleted", "audit.model_load": "Model loaded",
+  "audit.model_unload": "Model unloaded", "audit.catalog_install": "Plugin installed from the catalog", "audit.catalog_configure": "Catalog plugin reconfigured",
+  "audit.catalog_update": "Catalog plugin updated", "audit.catalog_remove": "Catalog plugin removed"
 }
