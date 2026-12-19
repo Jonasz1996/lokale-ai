@@ -26,9 +26,14 @@ die() { printf '\033[1;31m[lokale-ai]\033[0m %s\n' "$*" >&2; exit 1; }
 command -v curl >/dev/null || die "$(t "curl not found." "curl niet gevonden.")"
 command -v sha256sum >/dev/null || die "$(t "sha256sum not found." "sha256sum niet gevonden.")"
 if [[ -z $VERSION ]]; then
-  # Newest release with a version tag (v1.2.3); other tags are skipped.
-  VERSION="$(curl -fsSL "https://api.github.com/repos/$REPO/releases?per_page=30" \
-    | sed -nE 's/.*"tag_name": *"v([0-9]+\.[0-9]+\.[0-9]+[^"]*)".*/\1/p' | head -1)"
+  # Newest published (non-pre-)release, as the self-update uses. Without the API (rate limit), follow the
+  # github.com/<repo>/releases/latest redirect instead.
+  VERSION="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
+    | sed -nE 's/.*"tag_name": *"v([0-9]+\.[0-9]+\.[0-9]+[^"]*)".*/\1/p' | head -1 || true)"
+  if [[ -z $VERSION ]]; then
+    VERSION="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" 2>/dev/null \
+      | sed -nE 's#.*/tag/v([0-9]+\.[0-9]+\.[0-9]+[^/]*)$#\1#p' || true)"
+  fi
   [[ -n $VERSION ]] || die "$(t "Could not find the latest release of $REPO." "Kon de nieuwste release van $REPO niet vinden.")"
 fi
 [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]] || die "$(t "Odd version" "Vreemde versie"): $VERSION"

@@ -57,7 +57,7 @@
 
 ## Quick start
 
-**Linux** (Debian 12/13, Ubuntu 22.04+, Proxmox LXC, … with systemd):
+**Linux** (Debian 12/13, Ubuntu 24.04+, Proxmox LXC, … with systemd):
 ```bash
 curl -fsSL https://docs.jbogaert.be/lokale-ai/install.sh | sudo bash
 ```

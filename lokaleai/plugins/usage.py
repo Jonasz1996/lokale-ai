@@ -15,11 +15,10 @@ import json
 import re
 import shlex
 import time
-from collections import deque
 
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, Request
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from ..context import Context, User, ctx, current_user
 from . import Plugin
@@ -51,8 +50,30 @@ def client_name(clients: dict, ip: str, header: str | None = None) -> str:
     return (clients or {}).get(ip) or ip
 
 
+_TOK_RE = {
+    k: re.compile(rf'"{k}"\s*:\s*(\d+)') for k in ("prompt_eval_count", "eval_count", "prompt_tokens", "completion_tokens")
+}
+
+
 def extract_tokens(tail: str) -> tuple[int | None, int | None]:
-    """Find token counts in the last JSON object(s) of an Ollama or OpenAI-style response."""
+    """Find token counts in the last JSON object(s) of an Ollama or OpenAI-style response.
+
+    A long non-streamed answer may arrive as one JSON object whose start is no longer in the tail:
+    then the counters are picked out of the text directly (they come last in the object)."""
+    got = _extract_tokens_json(tail)
+    if got != (None, None):
+        return got
+
+    def last(key: str) -> int | None:
+        hits = _TOK_RE[key].findall(tail)
+        return int(hits[-1]) if hits else None
+
+    if last("eval_count") is not None or last("prompt_eval_count") is not None:
+        return last("prompt_eval_count"), last("eval_count")
+    return last("prompt_tokens"), last("completion_tokens")
+
+
+def _extract_tokens_json(tail: str) -> tuple[int | None, int | None]:
     for line in reversed(tail.strip().splitlines()):
         line = line.strip()
         if line.startswith("data:"):
@@ -90,43 +111,65 @@ def record(c: Context, **row) -> None:
 
 
 HOP_HEADERS = {"host", "content-length", "connection", "transfer-encoding", "keep-alive", "x-client-name"}
+# Ollama endpoints that change what is on disk: refused through the proxy unless LAI_PROXY_ALLOW_MANAGE=1.
+MANAGE_PATHS = ("api/pull", "api/push", "api/create", "api/copy", "api/delete", "api/blobs")
+NO_TRACK = ("api/pull", "api/push", "api/create", "api/blobs")
+TAIL_BYTES = 256 * 1024
+BODY_PEEK = 1024 * 1024  # bodies up to this size are read to find the model; larger ones are streamed
+
+
+def _is(path: str, prefixes: tuple[str, ...]) -> bool:
+    p = path.strip("/")
+    return any(p == x or p.startswith(x + "/") for x in prefixes)
 
 
 def build_proxy(c: Context, plugin: UsagePlugin) -> FastAPI:
     """ASGI app that forwards everything to Ollama and records usage."""
     proxy = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-    upstream = httpx.AsyncClient(base_url=c.settings.ollama_url, timeout=None)
+    upstream = httpx.AsyncClient(base_url=c.settings.ollama_url, timeout=httpx.Timeout(None, connect=10))
 
     @proxy.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS"])
     async def forward(path: str, request: Request):
-        body = await request.body()
+        if _is(path, MANAGE_PATHS) and not c.settings.proxy_allow_manage:
+            return JSONResponse({"error": "refused by Lokale AI metering proxy (LAI_PROXY_ALLOW_MANAGE=0)"}, status_code=403)
+        size = int(request.headers.get("content-length") or 0)
         model = None
-        if body[:1] == b"{":
-            try:
-                model = json.loads(body).get("model")
-            except (ValueError, AttributeError):
-                pass
-        if isinstance(model, str) and model and ":" not in model:
+        if size and size > BODY_PEEK or _is(path, ("api/blobs",)):
+            content = request.stream()  # large uploads pass through without being held in memory
+        else:
+            content = await request.body()
+            if content[:1] == b"{":
+                try:
+                    model = json.loads(content).get("model")
+                except (ValueError, AttributeError):
+                    pass
+        if isinstance(model, str) and model and ":" not in model.rsplit("/", 1)[-1]:
             model += ":latest"
-        headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP_HEADERS}
+        # Ask Ollama for an uncompressed answer: the bytes are passed on as they are and the tail is parsed.
+        headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP_HEADERS | {"accept-encoding"}}
         ip = request.client.host if request.client else "?"
         name = client_name(plugin.config(c).get("clients") or {}, ip, request.headers.get("x-client-name"))
         start = time.time()
-        req = upstream.build_request(request.method, "/" + path, params=request.query_params, headers=headers, content=body)
-        res = await upstream.send(req, stream=True)
-        tail: deque[bytes] = deque(maxlen=64)
-        track = request.method == "POST" and path not in {"api/pull", "api/push", "api/create", "api/blobs"}
+        req = upstream.build_request(request.method, "/" + path, params=request.query_params, headers=headers, content=content)
+        try:
+            res = await upstream.send(req, stream=True)
+        except httpx.HTTPError as exc:
+            return JSONResponse({"error": f"Ollama not reachable ({type(exc).__name__})"}, status_code=502)
+        tail = bytearray()
+        track = request.method == "POST" and not _is(path, NO_TRACK)
 
         async def stream():
             try:
                 async for chunk in res.aiter_raw():
                     if track:
-                        tail.append(chunk[-4096:])
+                        tail.extend(chunk)
+                        if len(tail) > TAIL_BYTES:
+                            del tail[: len(tail) - TAIL_BYTES]
                     yield chunk
             finally:
                 await res.aclose()
                 if track:
-                    p, cpl = extract_tokens(b"".join(tail)[-65536:].decode(errors="replace"))
+                    p, cpl = extract_tokens(bytes(tail).decode(errors="replace"))
                     record(
                         c,
                         ts=start,
@@ -140,7 +183,7 @@ def build_proxy(c: Context, plugin: UsagePlugin) -> FastAPI:
                         completion_tokens=cpl,
                     )
 
-        out_headers = {k: v for k, v in res.headers.items() if k.lower() not in HOP_HEADERS | {"content-encoding"}}
+        out_headers = {k: v for k, v in res.headers.items() if k.lower() not in HOP_HEADERS}
         if request.method == "HEAD":
             await res.aclose()
             return Response(status_code=res.status_code, headers=out_headers)
@@ -190,6 +233,9 @@ class UsagePlugin(Plugin):
             "proxy_off_short": "metering proxy off",
             "proxy_on": "Metering proxy listens on port",
             "source": "Source",
+            "src_log": "log",
+            "src_proxy": "proxy",
+            "clients": "Clients",
         },
         "nl": {
             "per_client": "Per client",
@@ -206,6 +252,9 @@ class UsagePlugin(Plugin):
             "proxy_off_short": "meetproxy uit",
             "proxy_on": "Meetproxy luistert op poort",
             "source": "Bron",
+            "src_log": "log",
+            "src_proxy": "proxy",
+            "clients": "Clients",
         },
     }
 

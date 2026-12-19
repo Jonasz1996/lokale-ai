@@ -4,47 +4,12 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
-import stat
-import tempfile
-import threading
 import time
 from pathlib import Path
-
-import pytest
 
 from lokaleai import helper
 from lokaleai.plugins.catalog import load_catalog
 from lokaleai.plugins.services import compose_state, is_protected
-
-FAKE = """#!/bin/sh
-echo "$0 $*" >> "{log}"
-[ -n "$FAIL" ] && exit 1
-exit 0
-"""
-
-
-@pytest.fixture
-def helper_env(tmp_path, monkeypatch):
-    short = Path(tempfile.mkdtemp(prefix="lai", dir="/tmp"))  # unix socket paths must stay short
-    log = tmp_path / "calls.log"
-    for name in ("systemctl", "docker"):
-        f = tmp_path / name
-        f.write_text(FAKE.format(log=log))
-        f.chmod(f.stat().st_mode | stat.S_IEXEC)
-    monkeypatch.setenv("LAI_HELPER_SOCKET", str(short / "h.sock"))
-    monkeypatch.setenv("LAI_SERVICES_DIR", str(tmp_path / "services"))
-    monkeypatch.setenv("LAI_HELPER_SYSTEMCTL", str(tmp_path / "systemctl"))
-    monkeypatch.setenv("LAI_HELPER_DOCKER", str(tmp_path / "docker"))
-    cfg = helper.Config()
-    cfg.services.mkdir()
-    server = helper.make_server(cfg)
-    th = threading.Thread(target=server.serve_forever, daemon=True)
-    th.start()
-    yield cfg, log
-    server.shutdown()
-    server.server_close()
-    shutil.rmtree(short, ignore_errors=True)
 
 
 def calls(log: Path) -> list[str]:
@@ -256,3 +221,29 @@ def test_failure_text_prefers_error_lines():
     assert failure_text({"ok": False, "error": "helper_unavailable"}) == "helper_unavailable"
     assert failure_text({"ok": False, "code": 2, "out": "a\nb"}) == "failed:exit 2 | a | b"
     assert failure_text({"ok": False, "code": 0, "out": ""}) == "failed"  # code form: the UI translates "failed"
+
+
+def test_helper_update_installed_and_rollback(helper_env, monkeypatch):
+    cfg, log = helper_env
+    assert helper.handle(cfg, {"op": "install", "id": "wyoming-piper", "env": {"PORT": "10223"}})["ok"]
+    assert helper.handle(cfg, {"op": "installed"}) == {"ok": True, "ids": ["wyoming-piper"]}
+    assert helper.handle(cfg, {"op": "update", "id": "wyoming-piper"})["ok"]
+    assert calls(log)[-2].endswith(" pull") and calls(log)[-1].endswith("up -d")
+    assert helper.handle(cfg, {"op": "update", "id": "whisper-asr"})["error"] == "not_installed"
+    compose = cfg.services / "wyoming-piper" / "compose.yml"
+    compose.write_text("# installed copy\n")
+    monkeypatch.setenv("FAIL", "1")
+    assert not helper.handle(cfg, {"op": "configure", "id": "wyoming-piper", "env": {"PORT": "10224"}})["ok"]
+    assert compose.read_text() == "# installed copy\n" and "PORT=10223" in (compose.parent / ".env").read_text()
+
+
+def test_helper_unit_denylist_and_allowlist(helper_env, tmp_path):
+    cfg, _ = helper_env
+    for unit in ("NetworkManager.service", "tailscaled.service", "wg-quick@wg0.service", "rescue.service"):
+        assert helper.handle(cfg, {"op": "unit", "unit": unit, "action": "stop"})["error"] == "refused", unit
+    assert helper.handle(cfg, {"op": "unit", "unit": "comfyui.service", "action": "restart"})["ok"]
+    allow = tmp_path / "units.allow"
+    allow.write_text("ollama.service\n")
+    cfg.unit_allow = allow
+    assert helper.handle(cfg, {"op": "unit", "unit": "comfyui.service", "action": "restart"})["error"] == "refused"
+    assert helper.handle(cfg, {"op": "unit", "unit": "ollama.service", "action": "restart"})["ok"]

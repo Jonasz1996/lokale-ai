@@ -31,9 +31,15 @@ ID_RE = re.compile(r"^[a-z][a-z0-9-]{1,40}$")
 VALUE_RE = re.compile(r"^[A-Za-z0-9._:/@,+=-]{0,200}$")
 SECRET_RE = re.compile(r"^[A-Za-z0-9._:/@,+=~-]{0,512}$")  # API keys/tokens: no spaces, quotes or newlines
 DENY_RE = re.compile(
-    r"^(ssh|sshd|systemd-.*|dbus|cron|networking|network.*|docker|containerd|lxc.*|pve.*|corosync|"
-    r"lokale-ai.*|ufw|nftables|getty.*|user@.*|polkit|rsyslog|journald)\.service$"
+    r"^(ssh|sshd|sshd@.*|systemd-.*|dbus|dbus-.*|cron|crond|anacron|networking|network.*|NetworkManager.*|wpa_supplicant.*|"
+    r"docker|containerd|podman.*|lxc.*|lxcfs|pve.*|qemu-.*|libvirt.*|corosync|ceph.*|zfs.*|nfs.*|smbd|nmbd|rpcbind|iscsid|"
+    r"lokale-ai.*|ufw|nftables|iptables|ip6tables|netfilter-persistent|firewalld|fail2ban|crowdsec.*|apparmor|auditd|"
+    r"tailscaled|wg-quick@.*|openvpn.*|zerotier-one|cloudflared.*|chrony|chronyd|ntp|ntpd|systemd-timesyncd|"
+    r"getty.*|serial-getty.*|user@.*|polkit|rsyslog|journald|emergency|rescue|unattended-upgrades|apt-daily.*|"
+    r"halt|poweroff|reboot|kexec|shutdown)\.service$"
 )
+# Optional allowlist (root-owned file, one unit per line). When it exists, only those units are allowed.
+UNIT_ALLOW_FILE = os.environ.get("LAI_HELPER_UNIT_ALLOW", "/etc/lokale-ai/units.allow")
 UNIT_ACTIONS = {"start", "stop", "restart", "status"}
 COMPOSE_ACTIONS = {"up", "stop", "restart", "down", "ps", "pull"}
 
@@ -47,6 +53,40 @@ class Config:
         self.services = Path(os.environ.get("LAI_SERVICES_DIR", "/var/lib/lokale-ai-services"))
         self.systemctl = os.environ.get("LAI_HELPER_SYSTEMCTL", "systemctl")
         self.docker = os.environ.get("LAI_HELPER_DOCKER", "docker")
+        self.unit_allow = Path(os.environ.get("LAI_HELPER_UNIT_ALLOW", UNIT_ALLOW_FILE))
+        group = os.environ.get("LAI_HELPER_GROUP", "lokaleai")
+        # Who may talk to the socket: root, the helper's own user (tests) and the members of the group.
+        self.allowed_uids = {0, os.geteuid()}
+        try:
+            import grp
+            import pwd
+
+            gr = grp.getgrnam(group)
+            self.allowed_gids = {gr.gr_gid}
+            self.allowed_uids |= {pwd.getpwnam(u).pw_uid for u in gr.gr_mem if _user_exists(u)}
+            self.allowed_uids |= {p.pw_uid for p in pwd.getpwall() if p.pw_gid == gr.gr_gid}
+        except (KeyError, ImportError):
+            self.allowed_gids = set()
+
+
+def _user_exists(name: str) -> bool:
+    try:
+        import pwd
+
+        pwd.getpwnam(name)
+        return True
+    except KeyError:
+        return False
+
+
+def unit_allowed(cfg: Config, unit: str) -> bool:
+    if not UNIT_RE.match(unit) or DENY_RE.match(unit):
+        return False
+    try:
+        allowed = {ln.strip() for ln in cfg.unit_allow.read_text().splitlines() if ln.strip() and not ln.startswith("#")}
+    except OSError:
+        return True  # no allowlist: everything that is not denied
+    return unit in allowed
 
 
 def _run(cmd: list[str], timeout: int = 120, cwd: Path | None = None) -> dict:
@@ -121,14 +161,28 @@ def handle(cfg: Config, req: dict) -> dict:
         return {"ok": True}
     if op == "unit":
         unit, action = str(req.get("unit", "")), req.get("action")
-        if not UNIT_RE.match(unit) or DENY_RE.match(unit) or action not in UNIT_ACTIONS:
+        if not unit_allowed(cfg, unit) or action not in UNIT_ACTIONS:
             return {"ok": False, "error": "refused"}
         if action == "status":
             return _run([cfg.systemctl, "is-active", unit], timeout=10) | {"ok": True}
         return _run([cfg.systemctl, action, unit], timeout=120)
+    if op == "installed":
+        # Stacks Lokale AI installed (folders with a compose.yml), so the app can find back a lost install.
+        names = sorted(d.name for d in cfg.services.iterdir() if ID_RE.match(d.name) and (d / "compose.yml").exists())
+        return {"ok": True, "ids": names}
     sid = str(req.get("id", ""))
     if not ID_RE.match(sid):
         return {"ok": False, "error": "bad_id"}
+    if op == "update":
+        # Newer images for an installed stack: pull, then recreate.
+        if not (cfg.services / sid / "compose.yml").exists():
+            return {"ok": False, "error": "not_installed"}
+        res = _compose(cfg, sid, "pull", timeout=1800)
+        if not res["ok"]:
+            return res
+        up = _compose(cfg, sid, "up", "-d", timeout=1800)
+        up["out"] = (res.get("out", "") + "\n" + up.get("out", ""))[-4000:]
+        return up
     if op == "compose":
         action = req.get("action")
         args = {"up": ["up", "-d"], "ps": ["ps", "--format", "json"]}.get(action, [action])
@@ -177,7 +231,7 @@ def handle(cfg: Config, req: dict) -> dict:
         _write_env(dst / ".env", env)
         res = _compose(cfg, sid, "up", "-d", timeout=1800)
         if not res["ok"]:
-            _compose(cfg, sid, "down", timeout=300)
+            _compose(cfg, sid, "down", "-v", timeout=300)
             shutil.rmtree(dst, ignore_errors=True)
         return res
     if op == "configure":
@@ -191,11 +245,14 @@ def handle(cfg: Config, req: dict) -> dict:
         if err:
             return {"ok": False, "error": err}
         shutil.copy2(dst / ".env", dst / ".env.bak")
+        shutil.copy2(dst / "compose.yml", dst / "compose.yml.bak")
         shutil.copy2(src / "compose.yml", dst / "compose.yml")  # also picks up catalog updates
         _write_env(dst / ".env", env)
         res = _compose(cfg, sid, "up", "-d", timeout=1800)
         if not res["ok"]:
+            # Roll back both files, so the stack comes back exactly as it was.
             shutil.copy2(dst / ".env.bak", dst / ".env")
+            shutil.copy2(dst / "compose.yml.bak", dst / "compose.yml")
             _compose(cfg, sid, "up", "-d", timeout=600)
         return res
     if op == "uninstall":
@@ -210,9 +267,25 @@ def handle(cfg: Config, req: dict) -> dict:
     return {"ok": False, "error": "unknown_op"}
 
 
+def _peer_ok(cfg: Config, sock: socket.socket) -> bool:
+    """Only root, the helper's own user and members of the lokaleai group (the web app) may ask anything."""
+    try:
+        import struct
+
+        creds = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+        _pid, uid, gid = struct.unpack("3i", creds)
+    except (OSError, AttributeError):
+        return True  # no SO_PEERCRED on this platform: the socket's 0660 mode still applies
+    return uid in cfg.allowed_uids or gid in cfg.allowed_gids
+
+
 def make_server(cfg: Config) -> socketserver.UnixStreamServer:
     class Handler(socketserver.StreamRequestHandler):
         def handle(self) -> None:
+            if not _peer_ok(cfg, self.request):
+                print(json.dumps({"req": "refused peer"}), flush=True)
+                self.wfile.write(b'{"ok": false, "error": "refused"}\n')
+                return
             try:
                 req = json.loads(self.rfile.readline(65536) or b"{}")
                 res = handle(cfg, req) if isinstance(req, dict) else {"ok": False, "error": "bad_request"}

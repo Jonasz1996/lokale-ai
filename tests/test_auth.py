@@ -1,4 +1,5 @@
 from lokaleai.security import hash_password, totp_now, verify_password, verify_totp
+from tests.conftest import setup_admin
 
 
 def test_password_hash_roundtrip():
@@ -19,9 +20,12 @@ def test_totp():
 def test_setup_only_once(client):
     st = client.get("/api/auth/status").json()
     assert st["needs_setup"] is True
-    assert client.post("/api/auth/setup", json={"username": "a", "password": "short"}).status_code == 400
-    assert client.post("/api/auth/setup", json={"username": "a", "password": "long enough pw"}).status_code == 200
-    assert client.post("/api/auth/setup", json={"username": "b", "password": "long enough pw"}).status_code == 409
+    assert client.post("/api/auth/setup", json={"username": "a", "password": "long enough pw"}).status_code == 403  # no token
+    assert setup_admin(client, "a", "short").status_code == 400
+    assert setup_admin(client, "  ", "long enough pw").status_code == 400
+    assert setup_admin(client, "a", "long enough pw").status_code == 200
+    assert not client.ctx.settings.setup_token_file.exists()
+    assert setup_admin(client, "b", "long enough pw").status_code == 409
 
 
 def test_csrf_header_required(client):
@@ -39,12 +43,19 @@ def test_login_mfa_flow(admin):
     assert c.get("/api/plugins").status_code == 401  # MFA pending
     wrong = "000000" if totp_now(c.totp_secret) != "000000" else "111111"
     assert c.post("/api/auth/mfa", json={"code": wrong}).status_code == 401
-    assert c.post("/api/auth/mfa", json={"code": totp_now(c.totp_secret)}).status_code == 200
+    code = totp_now(c.totp_secret)
+    assert c.post("/api/auth/mfa", json={"code": code}).status_code == 200
     assert c.get("/api/plugins").status_code == 200
+    # The same code cannot be used twice (replay), and odd digits are refused cleanly.
+    c.post("/api/auth/logout")
+    c.post("/api/auth/login", json={"username": "admin", "password": "correct horse battery"})
+    assert c.post("/api/auth/mfa", json={"code": code}).status_code == 401
+    assert c.post("/api/auth/mfa", json={"code": "١٢٣٤٥٦"}).status_code == 401
+    assert "mfa_failed" in [a["action"] for a in c.ctx.db.all("SELECT action FROM audit")]
 
 
 def test_admin_needs_mfa(client):
-    client.post("/api/auth/setup", json={"username": "admin", "password": "long enough pw"})
+    setup_admin(client, "admin", "long enough pw")
     r = client.post("/api/p/ollama/load", json={"model": "llama3.1:8b"})
     assert r.status_code == 403 and r.json()["detail"] == "mfa_setup_required"
 
@@ -64,7 +75,7 @@ def test_oidc_disabled_by_default(client):
 
 
 def test_rate_limit(client):
-    client.post("/api/auth/setup", json={"username": "admin", "password": "long enough pw"})
+    setup_admin(client, "admin", "long enough pw")
     client.post("/api/auth/logout")
     codes = [client.post("/api/auth/login", json={"username": "rl", "password": "x"}).status_code for _ in range(10)]
     assert codes[-1] == 429
@@ -99,7 +110,7 @@ def test_oidc_link_and_login(client, settings, monkeypatch):
         return httpx.Response(404)
 
     c.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    client.post("/api/auth/setup", json={"username": "admin", "password": "long enough pw"})
+    setup_admin(client, "admin", "long enough pw")
     r = client.get("/api/auth/oidc/start?link=1", follow_redirects=False)
     state = r.headers["location"].split("state=")[1].split("&")[0]
     r = client.get(f"/api/auth/oidc/callback?code=x&state={state}", follow_redirects=False)
@@ -146,3 +157,60 @@ def test_error_codes_translated():
         d = json.load(open(f"lokaleai/static/i18n/{lang}.json"))
         missing = sorted(c for c in codes if f"err.{c}" not in d)
         assert not missing, (lang, missing)
+
+
+def test_rate_limit_ignores_spaces_and_counts_per_ip(client):
+    setup_admin(client, "admin", "long enough pw")
+    client.post("/api/auth/logout")
+    names = ["admin", " admin", "admin ", "\tadmin", "admin\t", " admin ", "  admin", "admin  ", "\nadmin"]
+    codes = [client.post("/api/auth/login", json={"username": n, "password": "x"}).status_code for n in names]
+    assert codes[-1] == 429  # one account, whatever the spaces
+    from lokaleai import auth
+
+    auth._FAILS.clear()
+    codes = [client.post("/api/auth/login", json={"username": f"u{i}", "password": "x"}).status_code for i in range(32)]
+    assert codes[-1] == 429  # many names from one IP
+    auth._FAILS.clear()
+
+
+def test_sessions_are_hashed_and_end_on_password_change(admin):
+    from lokaleai.context import SESSION_COOKIE
+
+    raw = admin.cookies.get(SESSION_COOKIE)
+    assert raw and not admin.ctx.db.one("SELECT 1 FROM sessions WHERE token=?", (raw,))
+    other = admin.ctx.db.one("SELECT user_id FROM sessions")["user_id"]
+    admin.ctx.db.execute("INSERT INTO sessions(token,user_id,expires,mfa_ok) VALUES('other',?,9e12,1)", (other,))
+    r = admin.post("/api/auth/password", json={"current": "correct horse battery", "new": "another long password"})
+    assert r.status_code == 200
+    assert not admin.ctx.db.one("SELECT 1 FROM sessions WHERE token='other'")
+    assert admin.get("/api/plugins").status_code == 200  # this session stays
+
+
+def test_user_admin_actions(admin):
+    c = admin
+    assert c.post("/api/users", json={"username": "bob", "password": "bob-wachtwoord", "role": "viewer"}).status_code == 200
+    assert c.post("/api/users", json={"username": "b ob", "password": "bob-wachtwoord", "role": "viewer"}).status_code == 422
+    users = {u["username"]: u for u in c.get("/api/users").json()}
+    assert users["admin"]["self"] and not users["bob"]["self"]
+    bob = users["bob"]["id"]
+    assert c.post(f"/api/users/{bob}/role", json={"role": "admin"}).status_code == 200
+    me = users["admin"]["id"]
+    assert c.post(f"/api/users/{me}/reset-mfa").status_code == 400
+    assert c.post(f"/api/users/{bob}/reset-mfa").status_code == 200
+    assert c.post(f"/api/users/{bob}/password", json={"password": "nieuw-wachtwoord"}).status_code == 200
+    assert c.post(f"/api/users/{bob}/role", json={"role": "viewer"}).status_code == 200
+    assert c.delete("/api/users/9999").status_code == 404
+
+
+def test_totp_replace_needs_password(admin):
+    assert admin.post("/api/auth/totp/begin", json={"password": "wrong"}).status_code == 400
+    assert admin.post("/api/auth/totp/begin", json={"password": "correct horse battery"}).status_code == 200
+
+
+def test_cli_reset_mfa(admin, monkeypatch, capsys):
+    from lokaleai.main import admin_cli
+
+    monkeypatch.setenv("LAI_DATA_DIR", str(admin.ctx.settings.data_dir))
+    assert admin_cli(["reset-mfa", "admin"]) == 0
+    assert admin.ctx.db.one("SELECT totp_enabled FROM users WHERE username='admin'")["totp_enabled"] == 0
+    assert admin_cli(["reset-mfa", "nobody"]) == 1

@@ -1,32 +1,71 @@
 #!/usr/bin/env bash
-# Self-update, started by lokale-ai-update.path when the web interface asks for it.
+# Self-update, started by lokale-ai-update.path when the web interface asks for it (Admin > Updates).
 # Downloads the latest release bundle from LAI_UPDATE_REPO, checks its sha256 and runs install.sh.
+# Output goes to <data>/update.log (shown live in the web interface), the state to <data>/update.status.
 set -euo pipefail
 DATA="${LAI_DATA_DIR:-/var/lib/lokale-ai}"
 TRIGGER="$DATA/update.request"
-log() { logger -t lokale-ai-update "$*"; echo "$*"; }
-trap 'rm -f "$TRIGGER"' EXIT
+LOG="$DATA/update.log"
+STATUS="$DATA/update.status"
+GROUP=lokaleai
+getent group "$GROUP" >/dev/null || GROUP=root
+FROM="$(grep -oE '__version__ = "[^"]+"' /opt/lokale-ai/current/venv/lib/python3*/site-packages/lokaleai/__init__.py 2>/dev/null | head -1 | cut -d'"' -f2 || true)"
+STARTED="$(date +%s)"
 
-if [[ "${LAI_MANAGED_BY:-}" == "clusterforge" ]]; then
-  log "Managed by ClusterForge: self-update refused. Update via ClusterForge."
-  exit 0
-fi
-REPO="${LAI_UPDATE_REPO:-jbogaert-labs/lokale-ai}"
-[[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { log "LAI_UPDATE_REPO not set or invalid."; exit 1; }
+status() {  # state [message] [to]
+  local tmp="$STATUS.tmp"
+  python3 - "$tmp" "$1" "${2:-}" "${3:-}" "$FROM" "$STARTED" <<'PY'
+import json, sys, time
+path, state, msg, to, frm, started = sys.argv[1:]
+json.dump({"state": state, "message": msg, "to": to or None, "from": frm or None,
+           "started": int(started), "finished": int(time.time()) if state in ("done", "failed") else None}, open(path, "w"))
+PY
+  install -m 0640 -o root -g "$GROUP" "$tmp" "$STATUS"
+  rm -f "$tmp"
+}
+
+# Fresh log for this run, readable by the web app.
+install -m 0640 -o root -g "$GROUP" /dev/null "$LOG"
+exec > >(while IFS= read -r line; do printf '%s %s\n' "$(date '+%H:%M:%S')" "$line"; done >>"$LOG") 2>&1
+log() { logger -t lokale-ai-update "$*" || true; echo "$*"; }
 
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"; rm -f "$TRIGGER"' EXIT
+TO=""
+finish() {
+  local rc=$?
+  rm -rf "$TMP"; rm -f "$TRIGGER"
+  if [[ $rc -eq 0 ]]; then status done "" "$TO"; else log "Update failed (exit $rc)."; status failed "exit $rc" "$TO"; fi
+}
+trap finish EXIT
+
+status running "" ""
+log "Lokale AI update started (current version ${FROM:-unknown})."
+if [[ "${LAI_MANAGED_BY:-}" == "clusterforge" ]]; then
+  log "Managed by ClusterForge: self-update refused. Update via ClusterForge."
+  exit 1
+fi
+REPO="${LAI_UPDATE_REPO-jbogaert-labs/lokale-ai}"
+[[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { log "LAI_UPDATE_REPO not set or invalid: no self-update."; exit 1; }
+
 api="https://api.github.com/repos/$REPO/releases/latest"
+log "Asking GitHub for the latest release of $REPO"
 json="$(curl -fsSL "$api")"
-url="$(printf '%s' "$json" | python3 -c 'import json,sys;a=[x["browser_download_url"] for x in json.load(sys.stdin)["assets"] if x["name"].endswith(".tar.gz") and "bundle" in x["name"]];print(a[0] if a else "")')"
+read -r TO url < <(printf '%s' "$json" | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+a=[x["browser_download_url"] for x in d.get("assets",[]) if x["name"].endswith(".tar.gz") and "bundle" in x["name"]]
+print(d.get("tag_name",""), a[0] if a else "")')
 [[ -n "$url" ]] || { log "No bundle asset in the latest release."; exit 1; }
+status running "" "$TO"
+log "Downloading $TO: $url"
 curl -fsSL -o "$TMP/bundle.tar.gz" "$url"
 curl -fsSL -o "$TMP/bundle.sha256" "$url.sha256"
 want="$(awk '{print $1}' "$TMP/bundle.sha256")"
 got="$(sha256sum "$TMP/bundle.tar.gz" | awk '{print $1}')"
-[[ "$want" == "$got" ]] || { log "sha256 mismatch, update aborted."; exit 1; }
+[[ "$want" == "$got" ]] || { log "sha256 mismatch, update aborted. Nothing changed."; exit 1; }
+log "Checksum OK."
 mkdir "$TMP/x"
 tar -xzf "$TMP/bundle.tar.gz" -C "$TMP/x"
 dir="$(find "$TMP/x" -mindepth 1 -maxdepth 1 -type d | head -1)"
-log "Installing $(basename "$dir")"
+log "Installing $(basename "$dir") (database backup first, automatic rollback on failure)"
 bash "$dir/deploy/install.sh"
+log "Update to $TO finished."

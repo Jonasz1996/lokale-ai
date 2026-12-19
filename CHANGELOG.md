@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.4.0
+
+Code review round: bug fixes, security hardening, a self-update page and a crash reporter.
+
+New in Admin:
+
+- **Updates** tab: current and newest version, the release notes of every newer version, one-click update with a live update log (also across the restart), and how to update through ClusterForge without damaging the cluster. The button is locked when managed by ClusterForge or in Docker (shows `docker compose pull` instead). Sponsor buttons (GitHub Sponsors, Buy me a coffee) on Updates and About.
+- **Crash log** tab: errors from the server, background jobs and the browser are kept (grouped, 90 days), can be turned off, exported as JSON or text, and each entry opens a pre-filled GitHub issue. Passwords, tokens and keys are masked.
+- Users: change role, reset MFA or password of another user, typed confirmation before deleting. Account: replace your authenticator (needs the password), log out everywhere, repeat the new password.
+
+Fixes:
+
+- Ollama installed from Plugins showed as down under Services and could not be started/stopped (native entries now use `ollama.service`; existing rows are repaired automatically).
+- Ollama installed from Plugins can now be updated there; an update keeps the current `OLLAMA_HOST` instead of resetting it to 127.0.0.1. The install check follows `OLLAMA_HOST`; uninstall also removes Ollama's GPU libraries.
+- Metering proxy: token counts are no longer lost on long non-streamed answers; large uploads are streamed; an unreachable Ollama gives 502.
+- After a session expired, the login page did not come back until a reload.
+- Adding a known product from "Find services" failed with "Invalid input".
+- Saving plugin settings in Admin no longer overwrites the services list (only changed fields are sent), and the automatic tidy-up can no longer undo an edit made at the same time.
+- A failed "Save and restart" of a container plugin now also restores its compose file.
+- "Keep loaded: -1" (until Ollama restarts) works; durations need a unit.
+- `LAI_UPDATE_REPO=` (empty) now really turns the update check off.
+- Installer: health check on `LAI_HOST` when set to one address, clear message when the port is taken, the first admin password never stays in the settings file, releases are cleaned up in version order, rollback removes a stale database WAL; `--purge` also removes the admin password file.
+- Smaller: SSO errors no longer give a 500, MFA codes with non-ASCII digits are refused cleanly, quick page switches no longer show the wrong plugin, the Plugins page no longer wipes a form while a job runs, services added by hand stay in the list, temperature and power charts on the GPU page, `limit=-1` on the audit log, port and value checks before installing a plugin.
+- Remaining English texts translated (time ranges, automatic tidy-up messages in the audit log, usage sources).
+
+Security:
+
+- Login rate limiting can no longer be bypassed with spaces around the username, and is also counted per IP; at most three password hashes run at the same time (a burst of logins could push the service over its memory limit).
+- Metering proxy: `LAI_PROXY_HOST` sets its own address; Ollama management endpoints (pull, delete, create, copy, push, blobs) are refused unless `LAI_PROXY_ALLOW_MANAGE=1`. **Breaking** if a client pulled models through the proxy.
+- First start without a bootstrap admin (Docker) asks for a one-time setup token from the log.
+- TOTP codes cannot be replayed; failed MFA attempts are logged; sessions are stored hashed (everyone logs in again once) and other sessions end on a password change.
+- SSO state is bound to the browser and a link must be finished by the same account.
+- Root helper: many more system units refused (network, VPN, firewall, storage, rescue…), optional allowlist `/etc/lokale-ai/units.allow`, callers checked by uid/gid.
+- `LAI_FORWARDED_ALLOW_IPS` for a reverse proxy on another host; login IPs in the audit log; secure cookies automatic with an https `LAI_PUBLIC_URL`.
+- Account recovery from the command line: `lokale-ai admin reset-mfa|reset-password|create-admin|list`.
+
+Other:
+
+- Container plugins can be updated (pull newer images and recreate); a stack found on disk but unknown to the database is picked up again; port conflicts are checked before installing.
+- Model downloads check free space on the server and can be cancelled.
+- `/healthz` checks the database. Static files are revalidated, so browsers never keep old JavaScript after an update.
+- Database migrations, extra indexes; release notes per version, tests before a release, Python 3.14 in CI, Dependabot and CodeQL.
+- Docs: all settings in one table, proxy warning, recovery, Ubuntu 24.04+ (22.04 has Python 3.10).
+
 ## 0.3.7
 
 Server and installer fully bilingual (EN/NL):

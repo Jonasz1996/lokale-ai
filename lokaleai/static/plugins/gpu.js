@@ -21,7 +21,7 @@ async function draw(el, c, compact) {
   let html = '';
   for (const g of s.gpus) {
     const pct = g.mem_total ? Math.round((g.mem_used / g.mem_total) * 100) : 0;
-    html += `<div class="${compact ? '' : 'card'}"><strong>GPU ${g.index}: ${c.esc(g.name)}</strong><div class="stats"><div class="stat"><div class="v">${(g.mem_used / 1024).toFixed(1)} / ${(g.mem_total / 1024).toFixed(1)} GB</div><div class="l">${c.esc(c.t('mem'))}</div></div><div class="stat"><div class="v">${g.util ?? '–'}%</div><div class="l">${c.esc(c.t('util'))}</div></div><div class="stat"><div class="v">${g.temp ?? '–'}°C</div><div class="l">${c.esc(c.t('temp'))}</div></div><div class="stat"><div class="v">${g.power == null ? '–' : Math.round(g.power)} W</div><div class="l">${c.esc(c.t('power'))}</div></div></div><div class="bar"><div data-pct="${pct}"></div></div></div>`;
+    html += `<div class="${compact ? '' : 'card'}"><strong>GPU ${g.index}: ${c.esc(g.name)}</strong><div class="stats"><div class="stat"><div class="v">${g.mem_used == null ? '–' : (g.mem_used / 1024).toFixed(1)} / ${g.mem_total == null ? '–' : (g.mem_total / 1024).toFixed(1)} GB</div><div class="l">${c.esc(c.t('mem'))}</div></div><div class="stat"><div class="v">${g.util ?? '–'}%</div><div class="l">${c.esc(c.t('util'))}</div></div><div class="stat"><div class="v">${g.temp ?? '–'}°C</div><div class="l">${c.esc(c.t('temp'))}</div></div><div class="stat"><div class="v">${g.power == null ? '–' : Math.round(g.power)} W</div><div class="l">${c.esc(c.t('power'))}</div></div></div><div class="bar"><div data-pct="${pct}"></div></div></div>`;
   }
   const minute = new Date().getMinutes();
   if (s.slots?.length) html += `<div class="${compact ? '' : 'card'}"><p>${c.esc(c.t('slot_now'))}: <strong>${c.esc(s.slot_now?.name || c.t('slot_free'))}</strong></p>${slotsBar(c, s.slots, minute)}</div>`;
@@ -33,7 +33,7 @@ async function draw(el, c, compact) {
 export default {
   async overview(el, c) { await draw(el, c, true); c.every(15000, () => draw(el, c, true).catch(() => {})); },
   async render(root, c) {
-    root.innerHTML = `<div id="now"></div><div class="card"><div class="row"><span class="spacer"></span><span id="rng"></span></div><h2>${c.esc(c.t('chart_mem'))}</h2><div id="mem"></div><h2>${c.esc(c.t('chart_util'))}</h2><div id="util"></div></div>`;
+    root.innerHTML = `<div id="now"></div><div class="card"><div class="row"><span class="spacer"></span><span id="rng"></span></div><h2>${c.esc(c.t('chart_mem'))}</h2><div id="mem"></div><h2>${c.esc(c.t('chart_util'))}</h2><div id="util"></div><h2>${c.esc(c.t('chart_temp'))}</h2><div id="temp"></div><h2>${c.esc(c.t('chart_power'))}</h2><div id="power"></div></div>`;
     const now = root.querySelector('#now');
     await draw(now, c, false); c.every(15000, () => draw(now, c, false).catch(() => {}));
     const drawHist = async (h) => {
@@ -42,6 +42,8 @@ export default {
       const span = { since: Date.now() / 1000 - h * 3600, until: Date.now() / 1000 };
       c.chart(root.querySelector('#mem'), pick('mem'), span);
       c.chart(root.querySelector('#util'), pick('util'), { ...span, max: 100 });
+      c.chart(root.querySelector('#temp'), pick('temp'), span);
+      c.chart(root.querySelector('#power'), pick('power'), span);
     };
     c.rangePicker(root.querySelector('#rng'), 24, drawHist); await drawHist(24);
   },

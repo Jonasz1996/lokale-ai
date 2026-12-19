@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import ipaddress
 import json
 import re
 import socket
 import time
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from ..context import Context, User, ctx, current_user, require_admin
+from ..context import Context, User, ctx, current_user, require_admin, setting_lock
 from ..helper import call as helper_call
 from ..helper import failure_text
 from . import Plugin
@@ -24,7 +26,8 @@ class NewService(BaseModel):
     url: str = Field(default="", max_length=300, pattern=r"^(https?://.+)?$")
     unit: str = Field(default="", max_length=120, pattern=r"^[A-Za-z0-9@._-]*$")
     client: str = Field(default="", max_length=80)
-    purpose: str = Field(default="", max_length=200)
+    # Discovery hands over a bilingual {en, nl} text for known products.
+    purpose: str | dict[str, str] = Field(default="")
 
 
 class EditIn(BaseModel):
@@ -83,8 +86,22 @@ class AddIn(BaseModel):
     services: list[NewService] = Field(max_length=50)
 
 
-IP_RE = re.compile(r"^(\d{1,3}(\.\d{1,3}){3}|[0-9a-fA-F:]+)$")
 _DNS: dict[str, tuple[float, str]] = {}
+
+
+class _IpMatcher:
+    """`IP_RE.match(x)`: true for a real IPv4/IPv6 address only (not for words like "cafe")."""
+
+    @staticmethod
+    def match(value: str) -> bool:
+        try:
+            ipaddress.ip_address(str(value or "").strip())
+            return True
+        except ValueError:
+            return False
+
+
+IP_RE = _IpMatcher()
 
 
 async def host_name(ip: str) -> str:
@@ -163,18 +180,18 @@ async def first_ok(c: Context, port: int) -> str:
         try:
             if 200 <= (await c.http.get(url, timeout=3)).status_code < 300:
                 return url
+        except httpx.ConnectError:
+            return ""  # nothing listens: the other paths will not answer either
         except Exception:  # noqa: BLE001
-            return ""
+            continue  # e.g. a timeout on this path: try the next one
     return ""
 
 
 def plugin_for(svc: dict) -> str | None:
     """The catalog entry (plugin) this service belongs to, by unit or local port."""
-    from .catalog import load_catalog
-
     m = re.match(r"^http://127\.0\.0\.1:(\d+)", svc.get("url") or "")
     port = int(m.group(1)) if m else None
-    for cid, man in load_catalog().items():
+    for cid, man in _catalog_manifests().items():
         det = man.get("detect") or {}
         if (svc.get("unit") and svc["unit"] in (det.get("units") or [])) or (port and port in (det.get("ports") or [])):
             return cid
@@ -183,10 +200,8 @@ def plugin_for(svc: dict) -> str | None:
 
 def adopt_stack(svc: dict) -> str | None:
     """Catalog id of an existing compose stack (declared in the shipped manifest) this service runs in."""
-    from .catalog import load_catalog
-
     cid = plugin_for(svc)
-    man = load_catalog().get(cid or "") or {}
+    man = _catalog_manifests().get(cid or "") or {}
     if man.get("kind") == "adopt" and (man.get("adopt") or {}).get("compose_dir") and not man.get("protected"):
         return cid
     return None
@@ -311,6 +326,8 @@ class ServicesPlugin(Plugin):
             "forget_hint": "Only removes it from this list. Nothing is stopped.",
             "client_label": "Ollama client name / IP",
             "name": "Name",
+            "dismissed": "Removed from the list",
+            "restore": "Allow again",
         },
         "nl": {
             "none": "Nog geen diensten ingesteld.",
@@ -342,6 +359,8 @@ class ServicesPlugin(Plugin):
             "forget_hint": "Haalt hem alleen uit deze lijst. Er wordt niets gestopt.",
             "client_label": "Ollama-clientnaam / IP",
             "name": "Naam",
+            "dismissed": "Uit de lijst gehaald",
+            "restore": "Weer toelaten",
         },
     }
 
@@ -364,47 +383,62 @@ class ServicesPlugin(Plugin):
         out["up"] = (out["http"] is None or 200 <= (out["http"] or 0) < 500) and out["unit"] in (None, "active")
         return out
 
-    async def tidy(self, c: Context) -> list[str]:
+    async def tidy(self, c: Context) -> list[dict]:
         """Keep the list correct without the admin having to:
         * drop services whose systemd unit no longer exists (e.g. removed apps),
         * drop entries that discovery labelled by port number only but that do not answer like that product,
         * add newly found AI services automatically (known products and AI-looking systemd units),
         * remember the unit's own description and its port, and name client IPs by reverse DNS.
-        Anything the admin removed from the list ("dismissed") is never added again."""
+        Anything the admin removed from the list ("dismissed") is never added again; rows the admin added
+        by hand ("manual") are never removed. Runs under the services lock, so edits are not lost."""
+        async with setting_lock(c, "plugin.services"):
+            return await self._tidy(c)
+
+    async def _tidy(self, c: Context) -> list[dict]:
+        from .catalog import native_unit
+
         stored = c.db.get_setting("plugin.services", {}) or {}
         current = [s for s in stored.get("services") or [] if isinstance(s, dict)]
         dismissed = set(stored.get("dismissed") or [])
         before = json.dumps(current, sort_keys=True)
-        changes: list[str] = []
+        changes: list[dict] = []
         keep = []
+        manifests = _catalog_manifests()
         for svc in current:
-            if not (svc.get("url") or svc.get("unit") or svc.get("catalog")):
-                changes.append(f"removed {svc.get('name')} (an Ollama client, shown under Usage)")
+            if svc.get("catalog") and not svc.get("unit"):
+                # Native catalog entries (Ollama) installed by older versions had no unit: add it.
+                unit = native_unit(manifests.get(svc["catalog"]) or {})
+                if unit:
+                    svc["unit"] = unit
+            if not (svc.get("url") or svc.get("unit") or svc.get("catalog") or svc.get("manual")):
+                changes.append({"c": "removed_client", "n": svc.get("name")})
                 continue
             unit = svc.get("unit") or ""
             if unit and not svc.get("catalog") and await unit_loadstate(unit) == "not-found":
-                if not svc.get("url"):
-                    changes.append(f"removed {svc.get('name')} (unit {unit} no longer exists)")
+                if not svc.get("url") and not svc.get("manual"):
+                    changes.append({"c": "removed_unit_gone", "n": svc.get("name"), "x": unit})
                     continue
                 svc["unit"] = ""
-                changes.append(f"{svc.get('name')}: unit {unit} no longer exists")
+                changes.append({"c": "unit_gone", "n": svc.get("name"), "x": unit})
             item = next((i for i in CATALOG if i["name"].lower() == (svc.get("name") or "").lower()), None)
             if item and svc.get("unit") and item["units"] and not unit_matches(svc["unit"], item["units"]):
-                changes.append(f"{svc.get('name')}: unit {svc['unit']} did not belong to it")
+                changes.append({"c": "unit_wrong", "n": svc.get("name"), "x": svc["unit"]})
                 svc["unit"] = ""
             local_url = f"http://127.0.0.1:{item['port']}/" if item and item["port"] else None
             if local_url and not svc.get("unit") and not svc.get("catalog") and (svc.get("url") or "").startswith(local_url[:-1]):
                 if not (await probe_known(c, {item["port"]})).get(item["port"], False):
-                    changes.append(f"removed {svc.get('name')} (port {item['port']} does not answer like it)")
-                    continue
-                svc["url"] = f"http://127.0.0.1:{item['port']}{item['path']}"
+                    if not svc.get("manual"):
+                        changes.append({"c": "removed_port", "n": svc.get("name"), "x": item["port"]})
+                        continue
+                else:
+                    svc["url"] = f"http://127.0.0.1:{item['port']}{item['path']}"
             # Same local port as a better-known entry (e.g. an old generic name for port 7860): keep one.
             port_m = re.match(r"^http://127\.0\.0\.1:(\d+)", svc.get("url") or "")
-            if port_m and not svc.get("unit") and not svc.get("catalog") and not known_item(svc):
+            if port_m and not svc.get("unit") and not svc.get("catalog") and not svc.get("manual") and not known_item(svc):
                 twin = next((o for o in current if o is not svc and known_item(o)
                              and (o.get("url") or "").startswith(f"http://127.0.0.1:{port_m.group(1)}")), None)  # fmt: skip
                 if twin:
-                    changes.append(f"removed {svc.get('name')} (same port as {twin.get('name')})")
+                    changes.append({"c": "removed_twin", "n": svc.get("name"), "x": twin.get("name")})
                     continue
             nm = svc.get("name") or ""
             alias = client_aliases(c).get(nm) if IP_RE.match(nm) else None
@@ -432,11 +466,11 @@ class ServicesPlugin(Plugin):
                 continue
             keep.append({"name": f["name"], "url": f["url"], "unit": f["unit"], "client": f["client"] or f["name"]})
             have_names.add(f["name"].lower())
-            changes.append(f"added {f['name']}")
-        # Units: their own description and a health URL from the port in ExecStart.
+            changes.append({"c": "added", "n": f["name"]})
+        # Units: their own description and a health URL from the port in ExecStart (only while unknown).
         for svc in keep:
             unit = svc.get("unit")
-            if not unit or svc.get("catalog"):
+            if not unit or svc.get("catalog") or (svc.get("unit_description") and svc.get("url")):
                 continue
             info = await unit_info(unit)
             if info.get("Description") and not svc.get("unit_description"):
@@ -447,7 +481,7 @@ class ServicesPlugin(Plugin):
                     url = await first_ok(c, port)
                     if url:
                         svc["url"] = url
-                        changes.append(f"{svc.get('name')}: health {url}")
+                        changes.append({"c": "health", "n": svc.get("name"), "x": url})
 
         if json.dumps(keep, sort_keys=True) != before:
             stored["services"] = keep
@@ -531,10 +565,10 @@ class ServicesPlugin(Plugin):
                 raise HTTPException(404, "unknown_service")
             if is_protected(svc, cfg.get("protected") or []):
                 raise HTTPException(403, "service_protected")
-            if svc.get("catalog"):
-                req = {"op": "compose", "id": svc["catalog"], "action": "up" if body.action == "start" else body.action}
-            elif svc.get("unit"):
+            if svc.get("unit"):
                 req = {"op": "unit", "unit": svc["unit"], "action": body.action}
+            elif svc.get("catalog"):
+                req = {"op": "compose", "id": svc["catalog"], "action": "up" if body.action == "start" else body.action}
             elif adopt_stack(svc):
                 req = {"op": "compose", "id": adopt_stack(svc), "action": "up" if body.action == "start" else body.action}
             else:
@@ -569,65 +603,91 @@ class ServicesPlugin(Plugin):
             return {"found": fresh}
 
         @r.post("/add")
-        def add(body: AddIn, user: User = Depends(require_admin), c: Context = Depends(ctx)):
-            stored = c.db.get_setting("plugin.services", {}) or {}
-            current = list(stored.get("services") or [])
-            names = {(s.get("name") or "").lower() for s in current}
-            added = []
-            for svc in body.services:
-                if svc.name.lower() in names:
-                    continue
-                item = {"name": svc.name, "url": svc.url, "unit": svc.unit, "client": svc.client or svc.name,
-                        "purpose": svc.purpose}  # fmt: skip
-                current.append(item)
-                names.add(svc.name.lower())
-                added.append(svc.name)
-            if not added:
-                raise HTTPException(400, "nothing_to_add")
-            stored["services"] = current
-            c.db.set_setting("plugin.services", stored)
-            c.db.audit(user.username, "services_added", {"names": added})
-            return {"ok": True, "added": added}
+        async def add(body: AddIn, user: User = Depends(require_admin), c: Context = Depends(ctx)):
+            async with setting_lock(c, "plugin.services"):
+                return self._add(body, user, c)
 
         @r.post("/edit")
-        def edit(body: EditIn, user: User = Depends(require_admin), c: Context = Depends(ctx)):
-            stored = c.db.get_setting("plugin.services", {}) or {}
-            current = list(stored.get("services") or [])
-            svc = next((s for s in current if s.get("name") == body.name), None)
-            if svc is None:
-                raise HTTPException(404, "unknown_service")
-            new = body.new_name.strip() or body.name
-            if new != body.name and any((s.get("name") or "").lower() == new.lower() for s in current):
-                raise HTTPException(409, "name_taken")
-            ip = svc.get("client") or svc.get("name") or ""
-            if IP_RE.match(ip) and new != body.name and not IP_RE.match(new):
-                label = re.sub(r"\s*\([^)]*\)\s*$", "", new).strip() or new
-                ustored = c.db.get_setting("plugin.usage", {}) or {}
-                ustored["clients"] = {**(ustored.get("clients") or {}), ip: label}
-                c.db.set_setting("plugin.usage", ustored)
-            svc.update(name=new, purpose=body.purpose.strip(), used_by=body.used_by.strip(),
-                       client=body.client.strip() or svc.get("client") or new)  # fmt: skip
-            stored["services"] = current
-            c.db.set_setting("plugin.services", stored)
-            c.db.audit(user.username, "service_edited", {"name": body.name, "new_name": new})
-            return {"ok": True}
+        async def edit(body: EditIn, user: User = Depends(require_admin), c: Context = Depends(ctx)):
+            async with setting_lock(c, "plugin.services"):
+                return self._edit(body, user, c)
 
         @r.post("/forget")
-        def forget(body: ForgetIn, user: User = Depends(require_admin), c: Context = Depends(ctx)):
+        async def forget(body: ForgetIn, user: User = Depends(require_admin), c: Context = Depends(ctx)):
             """Remove a service from the list only (nothing is stopped or uninstalled)."""
-            stored = c.db.get_setting("plugin.services", {}) or {}
-            current = list(stored.get("services") or [])
-            svc = next((s for s in current if s.get("name") == body.name), None)
-            if svc is None:
-                raise HTTPException(404, "unknown_service")
-            if svc.get("catalog"):
-                raise HTTPException(400, "use_catalog_remove")
-            stored["services"] = [s for s in current if s is not svc]
-            dismissed = set(stored.get("dismissed") or [])
-            dismissed |= {x for x in (svc.get("name"), svc.get("unit"), svc.get("client")) if x}
-            stored["dismissed"] = sorted(dismissed)
-            c.db.set_setting("plugin.services", stored)
-            c.db.audit(user.username, "service_forgotten", {"name": body.name})
+            async with setting_lock(c, "plugin.services"):
+                return self._forget(body, user, c)
+
+        @r.get("/dismissed")
+        def dismissed(_: User = Depends(require_admin), c: Context = Depends(ctx)):
+            return {"dismissed": (c.db.get_setting("plugin.services", {}) or {}).get("dismissed") or []}
+
+        @r.post("/restore")
+        async def restore(body: ForgetIn, user: User = Depends(require_admin), c: Context = Depends(ctx)):
+            """Let discovery add a service again that was removed from the list earlier."""
+            async with setting_lock(c, "plugin.services"):
+                stored = c.db.get_setting("plugin.services", {}) or {}
+                stored["dismissed"] = [d for d in stored.get("dismissed") or [] if d != body.name]
+                c.db.set_setting("plugin.services", stored)
+            c.db.audit(user.username, "service_restored", {"name": body.name})
             return {"ok": True}
 
         return r
+
+    def _add(self, body: AddIn, user: User, c: Context) -> dict:
+        stored = c.db.get_setting("plugin.services", {}) or {}
+        current = list(stored.get("services") or [])
+        names = {(s.get("name") or "").lower() for s in current}
+        added = []
+        for svc in body.services:
+            if svc.name.lower() in names:
+                continue
+            item = {"name": svc.name, "url": svc.url, "unit": svc.unit, "client": svc.client or svc.name,
+                    "purpose": svc.purpose, "manual": True}  # fmt: skip
+            current.append(item)
+            names.add(svc.name.lower())
+            added.append(svc.name)
+        if not added:
+            raise HTTPException(400, "nothing_to_add")
+        stored["services"] = current
+        c.db.set_setting("plugin.services", stored)
+        c.db.audit(user.username, "services_added", {"names": added})
+        return {"ok": True, "added": added}
+
+    def _edit(self, body: EditIn, user: User, c: Context) -> dict:
+        stored = c.db.get_setting("plugin.services", {}) or {}
+        current = list(stored.get("services") or [])
+        svc = next((s for s in current if s.get("name") == body.name), None)
+        if svc is None:
+            raise HTTPException(404, "unknown_service")
+        new = body.new_name.strip() or body.name
+        if new != body.name and any((s.get("name") or "").lower() == new.lower() for s in current):
+            raise HTTPException(409, "name_taken")
+        ip = svc.get("client") or svc.get("name") or ""
+        if IP_RE.match(ip) and new != body.name and not IP_RE.match(new):
+            label = re.sub(r"\s*\([^)]*\)\s*$", "", new).strip() or new
+            ustored = c.db.get_setting("plugin.usage", {}) or {}
+            ustored["clients"] = {**(ustored.get("clients") or {}), ip: label}
+            c.db.set_setting("plugin.usage", ustored)
+        svc.update(name=new, purpose=body.purpose.strip(), used_by=body.used_by.strip(),
+                   client=body.client.strip() or svc.get("client") or new)  # fmt: skip
+        stored["services"] = current
+        c.db.set_setting("plugin.services", stored)
+        c.db.audit(user.username, "service_edited", {"name": body.name, "new_name": new})
+        return {"ok": True}
+
+    def _forget(self, body: ForgetIn, user: User, c: Context) -> dict:
+        stored = c.db.get_setting("plugin.services", {}) or {}
+        current = list(stored.get("services") or [])
+        svc = next((s for s in current if s.get("name") == body.name), None)
+        if svc is None:
+            raise HTTPException(404, "unknown_service")
+        if svc.get("catalog"):
+            raise HTTPException(400, "use_catalog_remove")
+        stored["services"] = [s for s in current if s is not svc]
+        dismissed = set(stored.get("dismissed") or [])
+        dismissed |= {x for x in (svc.get("name"), svc.get("unit"), svc.get("client")) if x}
+        stored["dismissed"] = sorted(dismissed)
+        c.db.set_setting("plugin.services", stored)
+        c.db.audit(user.username, "service_forgotten", {"name": body.name})
+        return {"ok": True}

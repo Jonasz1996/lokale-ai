@@ -196,16 +196,61 @@ def test_external_plugin_install_and_load(admin, settings):
     assert "hello" in app2.state.ctx.plugins.plugins
 
 
-def test_about_and_cf_block(admin):
+def test_about_and_self_update(admin, monkeypatch):
+    from lokaleai import updates
+
     a = admin.get("/api/about").json()
-    assert a["version"] and a["update_available"] is False
-    assert admin.post("/api/about/update").status_code == 400
+    assert a["version"] and a["update_available"] is False and a["sponsor_url"] and a["bmc_url"]
+    assert admin.post("/api/updates/start", json={"confirm": True}).status_code == 409  # no update repo
     admin.ctx.settings.update_repo = "owner/repo"
     admin.ctx.settings.managed_by = "clusterforge"
-    assert admin.post("/api/about/update").status_code == 409
+    assert admin.post("/api/updates/start", json={"confirm": True}).json()["detail"] == "managed_by_clusterforge"
+    admin.ctx.settings.managed_by = "docker"
+    assert admin.post("/api/updates/start", json={"confirm": True}).json()["detail"] == "managed_by_docker"
     admin.ctx.settings.managed_by = ""
-    assert admin.post("/api/about/update").status_code == 200
+
+    async def fake_releases(c, force=False):
+        return [{"tag": "v99.0.0", "name": "v99.0.0", "published_at": None, "url": None, "notes": "## 99.0.0\n- New"}]
+
+    monkeypatch.setattr(updates, "releases", fake_releases)
+    u = admin.get("/api/updates").json()
+    assert u["update_available"] and u["latest"] == "v99.0.0" and u["newer"][0]["notes"].startswith("## 99")
+    assert admin.post("/api/updates/start", json={"confirm": False}).status_code == 400
+    assert admin.post("/api/updates/start", json={"confirm": True}).status_code == 200
     assert admin.ctx.settings.update_trigger.exists()
+    admin.ctx.settings.update_log.write_text("line 1\nline 2\n")
+    admin.ctx.settings.update_status.write_text('{"state": "running"}')
+    r = admin.get("/api/updates/log?offset=0").json()
+    assert r["text"] == "line 1\nline 2\n" and r["status"]["state"] == "running"
+    assert admin.get(f"/api/updates/log?offset={r['offset']}").json()["text"] == ""
+    assert admin.post("/api/updates/start", json={"confirm": True}).status_code == 409  # running
+
+
+def test_crash_reporter(admin):
+    from fastapi.routing import APIRoute
+
+    from lokaleai import crash
+
+    def boom():
+        raise RuntimeError("kapot password=hunter2")
+
+    admin.app.router.routes.insert(0, APIRoute("/api/boom", boom, methods=["GET"]))  # before the static mount
+
+    with_errors = admin.__class__(admin.app, headers={"X-LAI": "1"}, raise_server_exceptions=False, cookies=admin.cookies)
+    r = with_errors.get("/api/boom")
+    assert r.status_code == 500 and r.json()["detail"] == "internal_error" and r.json()["crash_id"]
+    with_errors.get("/api/boom")
+    d = admin.get("/api/crash").json()
+    row = next(x for x in d["crashes"] if "kapot" in x["message"])
+    assert row["count"] == 2 and "hunter2" not in row["message"] + (row["detail"] or "")
+    assert row["issue_url"].startswith("https://github.com/jbogaert-labs/lokale-ai/issues/new?")
+    assert admin.post("/api/crash/client", json={"message": "TypeError: x is undefined", "page": "#/p/gpu"}).json()["ok"]
+    txt = admin.get("/api/crash/export?fmt=txt")
+    assert txt.status_code == 200 and "attachment" in txt.headers["content-disposition"] and "TypeError" in txt.text
+    assert admin.post("/api/crash/settings", json={"enabled": False, "client_errors": False}).status_code == 200
+    assert crash.record(admin.ctx, "test", "ignored") is None
+    assert admin.delete("/api/crash").status_code == 200
+    assert admin.get("/api/crash").json()["crashes"] == []
 
 
 def test_static_and_headers(client):
@@ -353,3 +398,49 @@ def test_services_tidy(admin, monkeypatch):
     assert "llm-api" not in {x["name"] for x in admin.get("/api/p/services/status").json()["services"]}
     assert services.exec_port("/usr/bin/gunicorn --bind 0.0.0.0:8088 app") == 8088
     assert services.exec_port("python main.py") is None
+
+
+def test_native_catalog_service_has_unit(admin, helper_env):
+    from lokaleai.plugins.catalog import CatalogPlugin, load_catalog
+
+    cfg, _ = helper_env
+    admin.ctx.settings.helper_socket = cfg.socket
+    m = load_catalog()["ollama"]
+    admin.portal.call(CatalogPlugin()._add_service, admin.ctx, m, {"OLLAMA_HOST": ""})
+    svc = next(x for x in admin.get("/api/plugins").json()["plugins"] if x["id"] == "services")["config"]["services"]
+    row = next(x for x in svc if x.get("catalog") == "ollama")
+    assert row["unit"] == "ollama.service"
+    body = {"name": row["name"], "action": "restart", "confirm": row["name"]}
+    assert admin.post("/api/p/services/action", json=body).status_code == 200  # goes to systemctl, not compose
+
+
+def test_add_detected_service_with_bilingual_purpose(admin):
+    add = [{"name": "Ollama", "url": "http://127.0.0.1:9/", "purpose": {"en": "Runs models", "nl": "Draait modellen"}}]
+    assert admin.post("/api/p/services/add", json={"services": add}).status_code == 200
+    s = {x["name"]: x for x in admin.get("/api/p/services/status").json()["services"]}
+    assert s["Ollama"]["purpose"]["nl"] == "Draait modellen"
+
+
+def test_proxy_tokens_long_answer_and_manage_block(admin):
+    from fastapi.testclient import TestClient
+
+    from lokaleai.plugins.usage import build_proxy, extract_tokens
+
+    long = '{"model":"m","response":"' + "x" * 30000 + '","done":true,"prompt_eval_count":11,"eval_count":22}'
+    assert extract_tokens(long[-4096:]) == (11, 22)
+    proxy = build_proxy(admin.ctx, admin.ctx.plugins.plugins["usage"])
+    with TestClient(proxy) as pc:
+        assert pc.request("DELETE", "/api/delete", json={"model": "x"}).status_code == 403
+        assert pc.post("/api/pull", json={"model": "x"}).status_code == 403
+
+
+def test_keep_alive_forever_is_a_number(admin, fake_ollama):
+    assert admin.post("/api/p/ollama/load", json={"model": "qwen3:8b", "keep_alive": "30"}).status_code == 422
+    assert admin.post("/api/p/ollama/load", json={"model": "qwen3:8b", "keep_alive": "-1"}).status_code == 200
+    admin.post("/api/p/ollama/unload", json={"model": "qwen3:8b", "confirm": "qwen3:8b"})
+
+
+def test_audit_limit_and_healthz(admin):
+    assert len(admin.get("/api/audit?limit=-1").json()) <= 1
+    h = admin.get("/healthz").json()
+    assert h["ok"] and h["db"]

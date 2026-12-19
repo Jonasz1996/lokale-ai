@@ -16,7 +16,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from ..context import Context, User, ctx, current_user, require_admin
+from ..context import Context, User, ctx, current_user, require_admin, setting_lock
 from ..helper import call as helper_call
 from ..helper import failure_text
 from . import Plugin
@@ -41,8 +41,20 @@ def check_env(m: dict, given: dict[str, str], installed: dict | None = None) -> 
             val = str(var.get("default", ""))
         if not (SECRET_RE if secret else VALUE_RE).match(val):
             raise HTTPException(400, f"bad_value:{key}")
+        if is_port_var(m, key) and not (val.isdigit() and 1 <= int(val) <= 65535):
+            raise HTTPException(400, f"bad_value:{key}")
         out[key] = val
     return out
+
+
+def is_port_var(m: dict, key: str) -> bool:
+    return key == m.get("port_var") or any(v.get("key") == key and v.get("type") == "port" for v in m.get("env", []))
+
+
+def native_unit(m: dict) -> str:
+    """The systemd unit of a natively installed entry (e.g. ollama.service)."""
+    units = (m.get("detect") or {}).get("units") or []
+    return units[0] if m.get("kind") == "native" and units else ""
 
 
 def public_env(m: dict, env: dict[str, str], old: dict | None = None) -> dict:
@@ -130,6 +142,10 @@ class CatalogPlugin(Plugin):
             "image": "Image",
             "size": "Download",
             "remove_confirm": "Type the id to remove this service. Its container stops.",
+            "remove_confirm_native": "Type the id to remove this app. The service and program are removed; models stay.",
+            "update_compose": "Pull newer images and restart (settings and data stay)",
+            "keep_current": "empty = keep the current value",
+            "recovered": "found back on disk",
             "busy": "Working…",
             "helper_missing": "The root helper is not running, so nothing can be installed. It comes with the installer.",
             "gpu": "GPU",
@@ -162,6 +178,10 @@ class CatalogPlugin(Plugin):
             "image": "Image",
             "size": "Download",
             "remove_confirm": "Typ de id om deze dienst te verwijderen. De container stopt.",
+            "remove_confirm_native": "Typ de id om deze app te verwijderen. Dienst en programma gaan weg; modellen blijven.",
+            "update_compose": "Nieuwere images ophalen en herstarten (instellingen en data blijven)",
+            "keep_current": "leeg = huidige waarde houden",
+            "recovered": "teruggevonden op schijf",
             "busy": "Bezig…",
             "helper_missing": "De root-helper draait niet, dus installeren kan niet. Hij komt mee met de installer.",
             "gpu": "GPU",
@@ -184,6 +204,8 @@ class CatalogPlugin(Plugin):
         async def list_(_: User = Depends(current_user), c: Context = Depends(ctx)):
             jobs = c.state.get("catalog_jobs", {})
             ping = await helper_call(c.settings.helper_socket, {"op": "ping"}, timeout=5)
+            if ping.get("ok"):
+                await self._reconcile(c, jobs)
             items = []
             ports = listening_ports()
             for cid, m in load_catalog().items():
@@ -205,6 +227,9 @@ class CatalogPlugin(Plugin):
             if body.id in self._installed(c) or (m.get("detect") and (await presence(m, listening_ports()))["running"]):
                 raise HTTPException(409, "already_installed")
             env = check_env(m, body.env)
+            port = env.get(m.get("port_var") or "")
+            if port and int(port) in listening_ports():
+                raise HTTPException(409, f"port_in_use:{port}")
             jobs = c.state.setdefault("catalog_jobs", {})
             if jobs.get(body.id, {}).get("status") == "running":
                 raise HTTPException(409, "busy")
@@ -226,16 +251,18 @@ class CatalogPlugin(Plugin):
                 raise HTTPException(502, failure_text(res))
             installed[body.id]["env"] = public_env(m, env, installed[body.id].get("env"))
             c.db.set_setting("catalog.installed", installed)
-            self._add_service(c, m, installed[body.id]["env"])
+            await self._add_service(c, m, installed[body.id]["env"])
             return {"ok": True}
 
         @r.post("/update")
         async def update(body: InstallIn, user: User = Depends(require_admin), c: Context = Depends(ctx)):
-            """Native entries: run the shipped update script (e.g. a newer Ollama). Models stay."""
+            """Native entries: run the shipped update script (e.g. a newer Ollama; models and settings stay).
+            Container entries: pull newer images and recreate the stack (settings and volumes stay)."""
             m = load_catalog().get(body.id)
-            if m is None or m.get("kind") != "native":
-                raise HTTPException(400, "not_native")
-            env = check_env(m, body.env)
+            kind = (m or {}).get("kind", "compose")
+            if m is None or kind == "adopt" or (kind == "compose" and body.id not in self._installed(c)):
+                raise HTTPException(400, "not_updatable")
+            env = check_env(m, body.env) if kind == "native" else {}
             jobs = c.state.setdefault("catalog_jobs", {})
             if jobs.get(body.id, {}).get("status") == "running":
                 raise HTTPException(409, "busy")
@@ -243,10 +270,18 @@ class CatalogPlugin(Plugin):
             c.db.audit(user.username, "catalog_update", {"id": body.id})
 
             async def run() -> None:
-                res = await helper_call(c.settings.helper_socket, {"op": "script", "id": body.id, "action": "update", "env": env})
+                if kind == "native":
+                    req = {"op": "script", "id": body.id, "action": "update", "env": env}
+                else:
+                    req = {"op": "update", "id": body.id}
+                res = await helper_call(c.settings.helper_socket, req)
                 ok = bool(res.get("ok"))
                 err = None if ok else failure_text(res)
                 jobs[body.id].update(finished=time.time(), status="done" if ok else "error", error=err)
+                if ok and body.id in self._installed(c):
+                    installed = self._installed(c)
+                    installed[body.id]["updated"] = time.time()
+                    c.db.set_setting("catalog.installed", installed)
 
             c.state.setdefault("tasks", set()).add(asyncio.create_task(run()))
             return {"ok": True}
@@ -269,7 +304,7 @@ class CatalogPlugin(Plugin):
             installed = self._installed(c)
             installed.pop(body.id, None)
             c.db.set_setting("catalog.installed", installed)
-            self._remove_service(c, body.id)
+            await self._remove_service(c, body.id)
             return {"ok": True}
 
         return r
@@ -288,10 +323,29 @@ class CatalogPlugin(Plugin):
         installed = self._installed(c)
         installed[m["id"]] = {"at": time.time(), "env": public_env(m, env)}
         c.db.set_setting("catalog.installed", installed)
-        self._add_service(c, m, env)
+        await self._add_service(c, m, env)
         job["status"] = "done"
 
-    def _add_service(self, c: Context, m: dict, env: dict) -> None:
+    async def _reconcile(self, c: Context, jobs: dict) -> None:
+        """A stack on disk that the database does not know (e.g. the app restarted during an install)."""
+        res = await helper_call(c.settings.helper_socket, {"op": "installed"}, timeout=10)
+        if not res.get("ok"):
+            return
+        installed, cat = self._installed(c), load_catalog()
+        found = [
+            i for i in res.get("ids") or [] if i in cat and i not in installed and jobs.get(i, {}).get("status") != "running"
+        ]
+        for cid in found:
+            installed[cid] = {"at": time.time(), "env": {}, "recovered": True}
+            await self._add_service(c, cat[cid], {})
+        if found:
+            c.db.set_setting("catalog.installed", installed)
+
+    async def _add_service(self, c: Context, m: dict, env: dict) -> None:
+        async with setting_lock(c, "plugin.services"):
+            self._add_service_now(c, m, env)
+
+    def _add_service_now(self, c: Context, m: dict, env: dict) -> None:
         stored = c.db.get_setting("plugin.services", {}) or {}
         prev = next((s for s in stored.get("services") or [] if s.get("catalog") == m["id"]), {})
         services = [s for s in stored.get("services") or [] if s.get("catalog") != m["id"]]
@@ -305,12 +359,13 @@ class CatalogPlugin(Plugin):
         desc = m.get("description") or {}
         # Empty purpose: the Services page shows the manifest description in the UI language.
         purpose = prev.get("purpose") or ("" if isinstance(desc, dict) else str(desc))
-        services.append({"name": prev.get("name") or name, "url": url, "unit": "", "client": prev.get("client") or name,
-                         "catalog": m["id"], "purpose": purpose})  # fmt: skip
+        services.append({"name": prev.get("name") or name, "url": url, "unit": native_unit(m),
+                         "client": prev.get("client") or name, "catalog": m["id"], "purpose": purpose})  # fmt: skip
         stored["services"] = services
         c.db.set_setting("plugin.services", stored)
 
-    def _remove_service(self, c: Context, cid: str) -> None:
-        stored = c.db.get_setting("plugin.services", {}) or {}
-        stored["services"] = [s for s in stored.get("services") or [] if s.get("catalog") != cid]
-        c.db.set_setting("plugin.services", stored)
+    async def _remove_service(self, c: Context, cid: str) -> None:
+        async with setting_lock(c, "plugin.services"):
+            stored = c.db.get_setting("plugin.services", {}) or {}
+            stored["services"] = [s for s in stored.get("services") or [] if s.get("catalog") != cid]
+            c.db.set_setting("plugin.services", stored)

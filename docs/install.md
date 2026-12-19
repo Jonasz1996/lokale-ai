@@ -15,7 +15,7 @@
 
 ## Install (bare metal / LXC)
 
-Needs Debian 12/13 or Ubuntu 22.04+ with systemd and `python3` >= 3.11 (the installer adds
+Needs Debian 12/13 or Ubuntu 24.04+ with systemd and `python3` >= 3.11 (the installer adds
 `python3-venv` and `curl` with apt when they are missing). Ollama runs on the same machine: install it
 yourself, add `--with-ollama`, or install it later under Plugins. One line, with internet:
 
@@ -61,6 +61,75 @@ Set `LAI_PROXY_ENABLED=1`. The proxy listens on `LAI_PROXY_PORT` (default 11435)
 everything to Ollama. Point a client at it instead of port 11434 and its requests are counted with
 model and tokens. Name clients by IP under Admin > Plugins > Usage, or let them send an
 `X-Client-Name` header. Move clients one at a time.
+
+> **The proxy has no login.** It listens on `LAI_PROXY_HOST` (default: same as `LAI_HOST`) and passes the
+> Ollama API on to anyone who can reach that port. Use `LAI_PROXY_HOST=127.0.0.1` when only apps on this
+> machine use it, or keep the port on a trusted network (ufw is not opened for it). Endpoints that change
+> what is on disk (`/api/pull`, `/api/delete`, `/api/create`, `/api/copy`, `/api/push`, `/api/blobs`) are
+> refused unless `LAI_PROXY_ALLOW_MANAGE=1`. `X-Client-Name` is for counting only: anyone can send any name.
+
+## Updates
+
+Admin > Updates shows the current and the newest version with its release notes, and updates with one
+click: the database is backed up first and the previous version comes back automatically if the new one
+does not start. The update log is shown live. Managed by ClusterForge (`--managed-by clusterforge`): the
+button is locked; update through ClusterForge (see [ClusterForge role](clusterforge.md)). In Docker:
+`docker compose pull && docker compose up -d`.
+
+## Crash log
+
+Admin > Crash log keeps errors from the server, background jobs and the browser for 90 days (on by
+default, can be turned off). Export it as JSON or text, or open a pre-filled GitHub issue from an entry.
+Passwords, tokens and keys are masked; check the text before you post it. Nothing is sent by itself.
+
+## Lost MFA or password
+
+Another administrator can reset it under Admin > Users. As the only administrator, on the box:
+
+```bash
+sudo -u lokaleai /opt/lokale-ai/current/venv/bin/lokale-ai admin reset-mfa USER
+sudo -u lokaleai /opt/lokale-ai/current/venv/bin/lokale-ai admin reset-password USER
+sudo -u lokaleai /opt/lokale-ai/current/venv/bin/lokale-ai admin list
+```
+
+In Docker: `docker exec -it lokale-ai lokale-ai admin reset-mfa USER`.
+
+## First start without an installer (Docker)
+
+Without `LAI_ADMIN_USER`/`LAI_ADMIN_PASSWORD`, the first-run page asks for a one-time setup token. It is
+printed in the log (`docker logs lokale-ai`) and stored in `setup-token` in the data folder, so nobody else
+on the network can claim the admin account first.
+
+## Settings (`/etc/lokale-ai.env`)
+
+| Variable | Default | What it does |
+|---|---|---|
+| `LAI_HOST` / `LAI_PORT` | `0.0.0.0` / `8095` | Web interface address and port |
+| `LAI_DATA_DIR` | `/var/lib/lokale-ai` | Database, backups, update log |
+| `LAI_OLLAMA_URL` | `http://127.0.0.1:11434` | The Ollama to manage |
+| `LAI_OLLAMA_MODELS_DIR` | auto | Model folder, for the free-disk check |
+| `LAI_OLLAMA_LOG_CMD` | `journalctl -u ollama -o cat --no-pager` | Where Ollama's request log is read (`true` = off) |
+| `LAI_NVIDIA_SMI` | `nvidia-smi` | GPU data command |
+| `LAI_PROXY_ENABLED` / `LAI_PROXY_PORT` | `0` / `11435` | Metering proxy |
+| `LAI_PROXY_HOST` | `LAI_HOST` | Metering proxy address (`127.0.0.1` = this machine only) |
+| `LAI_PROXY_ALLOW_MANAGE` | `0` | Allow pull/delete/create through the proxy |
+| `LAI_RETENTION_DAYS` | `30` | How long usage and charts are kept |
+| `LAI_SESSION_HOURS` | `12` | Login session length |
+| `LAI_SECURE_COOKIES` | on when `LAI_PUBLIC_URL` is https | Cookies only over HTTPS |
+| `LAI_HSTS` | `0` | HSTS header from the app itself |
+| `LAI_PUBLIC_URL` | empty | Public address (needed for SSO behind a proxy) |
+| `LAI_FORWARDED_ALLOW_IPS` | `127.0.0.1` | Reverse proxies whose `X-Forwarded-For` is trusted |
+| `LAI_OIDC_ISSUER` / `_CLIENT_ID` / `_CLIENT_SECRET` / `_LABEL` | empty / `SSO` | Optional SSO |
+| `LAI_UPDATE_REPO` | `jbogaert-labs/lokale-ai` | Release source; empty = no update check |
+| `LAI_ISSUE_REPO` | `jbogaert-labs/lokale-ai` | Where "Report on GitHub" opens an issue |
+| `LAI_MANAGED_BY` | empty (`docker` in the image) | `clusterforge` / `docker`: no self-update |
+| `LAI_SPONSOR_URL` / `LAI_BMC_URL` | the project's pages | Sponsor buttons (empty = hidden) |
+| `LAI_ALLOW_EXTERNAL_PLUGINS` | `0` | Allow installing plugin zips |
+| `LAI_ADMIN_USER` / `LAI_ADMIN_PASSWORD` | empty | First admin when there are no users yet |
+| `LAI_HELPER_SOCKET` | `/run/lokale-ai-helper/helper.sock` | Root helper socket |
+
+The root helper refuses system units (network, SSH, firewall, VPN, storage, …). For a strict list, put the
+allowed units one per line in `/etc/lokale-ai/units.allow` (root-owned).
 
 ## Plugins
 

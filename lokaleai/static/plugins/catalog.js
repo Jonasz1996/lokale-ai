@@ -5,7 +5,10 @@ async function draw(root, c) {
   // Secrets are never sent back by the server: show whether one is set, and leave the field empty to keep it.
   const field = (v, val, installed) => v.secret
     ? `<label>${c.esc(L(v.label))}</label><input type="password" autocomplete="new-password" name="${c.esc(v.key)}" placeholder="${c.esc(installed && val ? c.t('secret_set') : c.t('secret_empty'))}">`
-    : `<label>${c.esc(L(v.label))}</label><input name="${c.esc(v.key)}" value="${c.esc(val ?? '')}">`;
+    : `<label>${c.esc(L(v.label))}</label><input name="${c.esc(v.key)}" value="${c.esc(val ?? '')}" ${v.default === '' ? `placeholder="${c.esc(c.t('keep_current'))}"` : ''}>`;
+  const updateForm = (m, i) => m.kind === 'native'
+    ? `<details><summary>${c.esc(c.t('update'))}</summary><form data-up="${i}">${(m.env || []).map((v) => field(v, v.default, false)).join('')}<p><button class="primary" ${d.helper ? '' : 'disabled'}>${c.esc(c.t('update'))}</button></p></form></details>`
+    : `<form data-up="${i}"><p><button ${d.helper ? '' : 'disabled'} title="${c.esc(c.t('update_compose'))}">${c.esc(c.t('update'))}</button> <span class="muted">${c.esc(c.t('update_compose'))}</span></p></form>`;
   const pl = (await c.rawApi('/api/plugins')).plugins;
   let html = `<h2>${c.esc(c.t('builtin'))}</h2><div class="grid">${pl.map((p) => `<div class="card"><div class="row"><strong>${c.esc(L(p.name))}</strong> <span class="chip">${c.esc(p.version)}</span><span class="spacer"></span>${c.isAdmin && p.id !== 'catalog' ? `<label class="row"><input type="checkbox" data-pl="${c.esc(p.id)}" ${p.enabled ? 'checked' : ''}> ${c.esc(c.t('on'))}</label>` : ''}</div><p class="muted">${c.esc(L(p.description))}</p></div>`).join('')}</div>`;
   if (c.isAdmin) html += `<p class="muted"><a href="#/admin">${c.esc(c.t('settings_in_admin'))}</a></p>`;
@@ -24,15 +27,16 @@ async function draw(root, c) {
       if (m.present && m.present.running) {
         h += `<p><span class="dot ok"></span>${c.esc(c.t('present'))}${m.present.ports.length ? ` · ${c.esc(c.t('port'))} ${m.present.ports.join(', ')}` : ''}</p>`;
         h += m.protected ? `<p class="muted">${c.esc(c.t('protected_note'))}</p>` : `<p><a href="#/p/services">${c.esc(c.t('managed_in_services'))}</a></p>`;
-        if (m.kind === 'native' && c.isAdmin) h += `<details><summary>${c.esc(c.t('update'))}</summary><form data-up="${i}">${(m.env || []).map((v) => field(v, v.default, false)).join('')}<p><button class="primary" ${d.helper ? '' : 'disabled'}>${c.esc(c.t('update'))}</button></p></form></details>`;
+        if (m.kind === 'native' && c.isAdmin) h += updateForm(m, i);
         return h + '</div>';
       }
       if (m.kind === 'adopt') return h + `<p class="muted"><span class="dot bad"></span>${c.esc(c.t('absent'))} · ${c.esc(c.t('not_installable_yet'))}</p></div>`;
     }
     if (m.installed) {
-      h += `<p><span class="dot ok"></span>${c.esc(c.t('installed'))} ${c.esc(c.fmt.time(m.installed.at))}${m.installed.env?.[m.port_var] ? ` · ${c.esc(c.t('port'))} ${c.esc(m.installed.env[m.port_var])}` : ''}</p>`;
+      h += `<p><span class="dot ok"></span>${c.esc(c.t('installed'))} ${c.esc(c.fmt.time(m.installed.at))}${m.installed.env?.[m.port_var] ? ` · ${c.esc(c.t('port'))} ${c.esc(m.installed.env[m.port_var])}` : ''}${m.installed.recovered ? ` <span class="chip">${c.esc(c.t('recovered'))}</span>` : ''}</p>`;
       if (c.isAdmin) {
         const cur = m.installed.env || {};
+        h += updateForm(m, i);
         if (m.kind === 'compose') h += `<details><summary>${c.esc(c.t('settings'))}</summary><form data-cfg="${i}">${(m.env || []).map((v) => field(v, cur[v.key], true)).join('')}<p><button class="primary">${c.esc(c.t('save_restart'))}</button></p></form></details>`;
         if (m.kind === 'compose') h += `<label class="row"><input type="checkbox" data-purge="${i}"> ${c.esc(c.t('purge'))}</label>`;
         h += `<button class="danger" data-rm="${i}">${c.esc(c.t('remove'))}</button>`;
@@ -69,13 +73,13 @@ async function draw(root, c) {
   root.querySelectorAll('form[data-up]').forEach((f) => (f.onsubmit = async (e) => {
     e.preventDefault();
     const m = d.items[+f.dataset.up];
-    const env = {}; (m.env || []).forEach((v) => (env[v.key] = f.elements[v.key].value.trim()));
+    const env = {}; if (m.kind === 'native') (m.env || []).forEach((v) => (env[v.key] = f.elements[v.key].value.trim()));
     if (!(await c.confirmTyped(c.t('update'), m.id))) return;
     try { await c.api('/update', { body: { id: m.id, env } }); draw(root, c); } catch (err) { c.toast(c.errText(err)); }
   }));
   root.querySelectorAll('[data-rm]').forEach((b) => (b.onclick = async () => {
     const m = d.items[+b.dataset.rm];
-    if (!(await c.confirmTyped(c.t('remove_confirm'), m.id))) return;
+    if (!(await c.confirmTyped(c.t(m.kind === 'native' ? 'remove_confirm_native' : 'remove_confirm'), m.id))) return;
     const purge = root.querySelector(`[data-purge="${b.dataset.rm}"]`)?.checked || false;
     try { await c.api('/remove', { body: { id: m.id, confirm: m.id, purge } }); draw(root, c); } catch (err) { c.toast(c.errText(err)); }
   }));
@@ -84,7 +88,14 @@ async function draw(root, c) {
 
 export default {
   async render(root, c) {
-    await draw(root, c);
-    c.every(4000, async () => { if (root.querySelector('.card') && (await c.api('/list')).items.some((m) => m.job && m.job.status === 'running')) draw(root, c); else if ([...root.querySelectorAll('p')].some((p) => p.textContent === c.t('busy'))) draw(root, c); });
+    let busy = await draw(root, c);
+    // Only poll while a job runs, and never redraw over a form the admin is filling in.
+    c.every(4000, async () => {
+      if (!busy) return;
+      const active = document.activeElement;
+      if (active && root.contains(active) && ['INPUT', 'SELECT', 'TEXTAREA'].includes(active.tagName)) return;
+      busy = await draw(root, c);
+    });
+    root.addEventListener('submit', () => { busy = true; }, true);
   },
 };

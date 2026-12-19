@@ -13,7 +13,7 @@ async function loadLang() {
 }
 const t = (k, vars) => {
   let s = dict[k] ?? k;
-  for (const [a, b] of Object.entries(vars || {})) s = s.replace(`{${a}}`, b);
+  for (const [a, b] of Object.entries(vars || {})) s = s.replaceAll(`{${a}}`, b);
   return s;
 };
 const L = (obj) => (obj && (obj[lang] || obj.en)) || '';
@@ -45,7 +45,10 @@ async function api(path, opts = {}) {
   if (!res.ok) {
     // Validation errors (422) come as a list: show them as one translated message.
     const detail = (data && (typeof data.detail === 'string' ? data.detail : res.status === 422 ? 'invalid_input' : JSON.stringify(data.detail))) || (res.status === 404 ? 'not_found' : res.statusText);
-    if (res.status === 401 && !opts.quiet) { location.hash = '#/login'; }
+    if (res.status === 401 && !opts.quiet && state.user) {
+      // Session ended (expired, logged out elsewhere): forget the user and show the login page.
+      state.user = null; clearTimers(); location.hash = '#/login'; start(false).catch(() => {});
+    }
     throw new ApiError(res.status, detail);
   }
   return data;
@@ -113,25 +116,45 @@ function chart(el, series, opts = {}) {
 }
 
 function rangePicker(el, value, onChange) {
-  const opts = [[1, '1h'], [6, '6h'], [24, '24h'], [168, '7d'], [720, '30d']];
-  el.innerHTML = `<span class="seg">${opts.map(([h, l]) => `<button data-h="${h}" class="${h === value ? 'on' : ''}">${l}</button>`).join('')}</span>`;
+  const opts = [[1, 'range_1h'], [6, 'range_6h'], [24, 'range_24h'], [168, 'range_7d'], [720, 'range_30d']];
+  el.innerHTML = `<span class="seg">${opts.map(([h, l]) => `<button data-h="${h}" class="${h === value ? 'on' : ''}">${esc(t(l))}</button>`).join('')}</span>`;
   el.addEventListener('click', (e) => { const h = +e.target.dataset.h; if (!h) return; el.querySelectorAll('button').forEach((b) => b.classList.toggle('on', +b.dataset.h === h)); onChange(h); });
 }
 
 // -------------------------------------------------------------- state --
-const state = { user: null, plugins: [], modules: {}, timers: [], authStatus: null };
-function every(ms, fn) { state.timers.push(setInterval(fn, ms)); }
+const state = { user: null, plugins: [], modules: {}, timers: [], authStatus: null, route: 0, version: '' };
+// Timers belong to the page that set them; a page left behind (route changed) cannot add new ones.
+function every(ms, fn, route = state.route) {
+  if (route !== state.route) return;
+  state.timers.push(setInterval(() => { if (!document.hidden) fn(); }, ms));
+}
 function clearTimers() { state.timers.forEach(clearInterval); state.timers = []; }
 
 function pluginCtx(p) {
-  const pt = (k, vars) => { let s = (p.i18n?.[lang] || p.i18n?.en || {})[k] ?? t(k); for (const [a, b] of Object.entries(vars || {})) s = s.replace(`{${a}}`, b); return s; };
-  return { api: (path, o) => api(`/api/p/${p.id}${path}`, o), rawApi: api, t: pt, lang, esc, fmt, chart, color, rangePicker, toast, every, confirmTyped, errText, isAdmin: state.user?.role === 'admin', plugin: p };
+  const pt = (k, vars) => { let s = (p.i18n?.[lang] || p.i18n?.en || {})[k] ?? t(k); for (const [a, b] of Object.entries(vars || {})) s = s.replaceAll(`{${a}}`, b); return s; };
+  const route = state.route;
+  return { api: (path, o) => api(`/api/p/${p.id}${path}`, o), rawApi: api, t: pt, lang, esc, fmt, chart, color, rangePicker, toast, every: (ms, fn) => every(ms, fn, route), confirmTyped, errText, isAdmin: state.user?.role === 'admin', plugin: p };
 }
 
 async function loadModule(p) {
-  if (!state.modules[p.id]) state.modules[p.id] = (await import(p.ui)).default;
+  // ?v= keeps a browser from mixing an old plugin module with a new server after an update.
+  if (!state.modules[p.id]) state.modules[p.id] = (await import(`${p.ui}?v=${encodeURIComponent(state.version)}`)).default;
   return state.modules[p.id];
 }
+
+// ------------------------------------------------------- crash reports --
+let crashSent = 0;
+function reportClientError(message, detail) {
+  if (!state.user || crashSent >= 10) return;
+  crashSent++;
+  api('/api/crash/client', { body: { message: String(message).slice(0, 500), detail: String(detail || '').slice(0, 8000), page: location.hash.split('?')[0].slice(0, 200) }, quiet: true }).catch(() => {});
+}
+window.addEventListener('error', (e) => reportClientError(e.message || 'error', e.error?.stack || `${e.filename}:${e.lineno}`));
+window.addEventListener('unhandledrejection', (e) => {
+  const r = e.reason;
+  if (r instanceof ApiError) return; // API errors are shown to the user and logged by the server
+  reportClientError(r?.message || String(r), r?.stack || '');
+});
 
 // ---------------------------------------------------------------- nav --
 function renderNav(active) {
@@ -141,7 +164,7 @@ function renderNav(active) {
   const admin = state.user.role === 'admin' ? [['#/admin', t('admin')]] : [];
   nav.innerHTML = `<div class="brand">Lokale AI</div>${items.map(([h, l]) => `<a href="${h}" class="${active === h ? 'active' : ''}">${esc(l)}</a>`).join('')}<div class="sep"></div>${[...admin, ['#/account', t('account')], ['#/about', t('about')]].map(([h, l]) => `<a href="${h}" class="${active === h ? 'active' : ''}">${esc(l)}</a>`).join('')}<div class="foot"><span>${esc(state.user.username)}</span><span class="spacer"></span><select id="lang">${LANGS.map((l) => `<option ${l === lang ? 'selected' : ''}>${l}</option>`).join('')}</select><button id="logout">${esc(t('logout'))}</button></div>`;
   $('#lang', nav).onchange = async (e) => { lang = e.target.value; localStorage.setItem('lai.lang', lang); await loadLang(); route(); };
-  $('#logout', nav).onclick = async () => { await api('/api/auth/logout', { body: {} }); state.user = null; location.hash = '#/login'; };
+  $('#logout', nav).onclick = async () => { await api('/api/auth/logout', { body: {}, quiet: true }).catch(() => {}); state.user = null; location.hash = '#/login'; };
 }
 
 // -------------------------------------------------------------- pages --
@@ -156,9 +179,15 @@ function loginPage() {
   const s = state.authStatus;
   const qs = new URLSearchParams(location.hash.split('?')[1] || '');
   if (s.needs_setup) {
-    main.innerHTML = `<div class="card login"><h1>${esc(t('setup_title'))}</h1><p class="muted">${esc(t('setup_text'))}</p><form><label>${esc(t('username'))}</label><input name="u" required autocomplete="username"><label>${esc(t('password'))}</label><input name="p" type="password" minlength="10" required autocomplete="new-password"><p><button class="primary">${esc(t('create_admin'))}</button></p><div class="err"></div></form></div>`;
+    const tok = s.setup_token ? `<label>${esc(t('setup_token'))}</label><input name="tk" required autocomplete="off" class="mono"><p class="muted small">${esc(t('setup_token_hint'))}</p>` : '';
+    main.innerHTML = `<div class="card login"><h1>${esc(t('setup_title'))}</h1><p class="muted">${esc(t('setup_text'))}</p><form>${tok}<label>${esc(t('username'))}</label><input name="u" required autocomplete="username"><label>${esc(t('password'))}</label><input name="p" type="password" minlength="10" required autocomplete="new-password"><label>${esc(t('password_repeat'))}</label><input name="p2" type="password" minlength="10" required autocomplete="new-password"><p><button class="primary">${esc(t('create_admin'))}</button></p><div class="err"></div></form></div>`;
     langSwitch();
-    $('form', main).onsubmit = async (e) => { e.preventDefault(); try { await api('/api/auth/setup', { body: { username: e.target.u.value, password: e.target.p.value } }); await start(); } catch (err) { $('.err', main).textContent = errText(err); } };
+    $('form', main).onsubmit = async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      if (f.p.value !== f.p2.value) { $('.err', main).textContent = t('err.password_mismatch'); return; }
+      try { await api('/api/auth/setup', { body: { username: f.u.value, password: f.p.value, token: f.tk ? f.tk.value : '' } }); await start(); } catch (err) { $('.err', main).textContent = errText(err); }
+    };
     return;
   }
   if (s.mfa_pending) {
@@ -176,11 +205,12 @@ function loginPage() {
   };
 }
 
-async function overviewPage() {
+async function overviewPage(route) {
   main.innerHTML = `<h1>${esc(t('overview'))}</h1><div class="grid" id="ov"></div>`;
   const grid = $('#ov', main);
   for (const p of state.plugins.filter((x) => x.enabled)) {
     const mod = await loadModule(p).catch(() => null);
+    if (route !== state.route) return;
     if (!mod?.overview) continue;
     const card = document.createElement('div');
     card.className = 'card';
@@ -190,39 +220,58 @@ async function overviewPage() {
   }
 }
 
-async function pluginPage(id) {
+async function pluginPage(id, route) {
   const p = state.plugins.find((x) => x.id === id && x.enabled);
   if (!p) { main.innerHTML = `<p>${esc(t('not_found'))}</p>`; return; }
   main.innerHTML = `<h1>${esc(L(p.name))}</h1><p class="muted">${esc(L(p.description))}</p><div id="pl"></div>`;
+  const box = $('#pl', main);
   const mod = await loadModule(p);
-  await mod.render($('#pl', main), pluginCtx(p));
+  if (route !== state.route) return; // the user went to another page meanwhile
+  await mod.render(box, pluginCtx(p));
 }
 
 async function accountPage() {
   const u = state.user; const s = state.authStatus;
+  const qs = new URLSearchParams(location.hash.split('?')[1] || '');
   main.innerHTML = `<h1>${esc(t('account'))}</h1>
+  ${qs.get('error') ? `<p class="card warn">${esc(t('err.' + qs.get('error')))}</p>` : ''}
   <div class="card"><h2>${esc(t('mfa_title'))}</h2><p>${u.totp_enabled ? `<span class="dot ok"></span>${esc(t('mfa_on'))}` : `<span class="dot warn"></span>${esc(t('mfa_off'))}`}</p><div id="totp"></div></div>
-  <div class="card"><h2>${esc(t('password'))}</h2><form id="pw" class="row"><input name="c" type="password" placeholder="${esc(t('current_password'))}" autocomplete="current-password" required><input name="n" type="password" minlength="10" placeholder="${esc(t('new_password'))}" autocomplete="new-password" required><button>${esc(t('save'))}</button></form></div>
+  <div class="card"><h2>${esc(t('password'))}</h2><form id="pw" class="row"><input name="c" type="password" placeholder="${esc(t('current_password'))}" autocomplete="current-password" required><input name="n" type="password" minlength="10" placeholder="${esc(t('new_password'))}" autocomplete="new-password" required><input name="n2" type="password" minlength="10" placeholder="${esc(t('password_repeat'))}" autocomplete="new-password" required><button>${esc(t('save'))}</button></form><p><button id="all">${esc(t('logout_all'))}</button></p></div>
   ${s.oidc.enabled ? `<div class="card"><h2>${esc(s.oidc.label)}</h2><p class="muted">${esc(t('oidc_text'))}</p>${u.oidc_linked ? `<p><span class="dot ok"></span>${esc(t('oidc_linked'))} <button id="unlink">${esc(t('unlink'))}</button></p>` : `<a class="btn" href="/api/auth/oidc/start?link=1">${esc(t('oidc_link'))}</a>`}</div>` : ''}`;
+  const box = $('#totp', main);
+  const begin = async (password) => {
+    const r = await api('/api/auth/totp/begin', { body: { password: password || '' } });
+    box.innerHTML = `<p>${esc(t('mfa_scan'))}</p><p><code>${esc(r.secret)}</code></p><p class="mono muted">${esc(r.uri)}</p><form class="row"><input name="c" inputmode="numeric" placeholder="123456" required><button class="primary">${esc(t('verify'))}</button></form><div class="err"></div>`;
+    $('form', box).onsubmit = async (e) => { e.preventDefault(); try { await api('/api/auth/totp/confirm', { body: { code: e.target.c.value } }); toast(t('mfa_on')); await start(); } catch (err) { $('.err', box).textContent = errText(err); } };
+  };
   if (!u.totp_enabled) {
-    const box = $('#totp', main);
     box.innerHTML = `<button class="primary">${esc(t('mfa_setup'))}</button>`;
-    box.firstElementChild.onclick = async () => {
-      const r = await api('/api/auth/totp/begin', { body: {} });
-      box.innerHTML = `<p>${esc(t('mfa_scan'))}</p><p><code>${esc(r.secret)}</code></p><p class="mono muted">${esc(r.uri)}</p><form class="row"><input name="c" inputmode="numeric" placeholder="123456" required><button class="primary">${esc(t('verify'))}</button></form><div class="err"></div>`;
-      $('form', box).onsubmit = async (e) => { e.preventDefault(); try { await api('/api/auth/totp/confirm', { body: { code: e.target.c.value } }); toast(t('mfa_on')); await start(); } catch (err) { $('.err', box).textContent = errText(err); } };
-    };
+    box.firstElementChild.onclick = () => begin('').catch((err) => toast(errText(err)));
+  } else {
+    box.innerHTML = `<details><summary>${esc(t('mfa_reset'))}</summary><p class="muted">${esc(t('mfa_reset_hint'))}</p><form class="row"><input name="p" type="password" autocomplete="current-password" placeholder="${esc(t('current_password'))}" required><button>${esc(t('mfa_reset'))}</button></form><div class="err"></div></details>`;
+    $('form', box).onsubmit = async (e) => { e.preventDefault(); try { await begin(e.target.p.value); } catch (err) { $('.err', box).textContent = errText(err); } };
   }
-  $('#pw', main).onsubmit = async (e) => { e.preventDefault(); try { await api('/api/auth/password', { body: { current: e.target.c.value, new: e.target.n.value } }); toast(t('saved')); e.target.reset(); } catch (err) { toast(errText(err)); } };
+  $('#pw', main).onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    if (f.n.value !== f.n2.value) { toast(t('err.password_mismatch')); return; }
+    try { await api('/api/auth/password', { body: { current: f.c.value, new: f.n.value } }); toast(t('saved')); f.reset(); } catch (err) { toast(errText(err)); }
+  };
+  $('#all', main).onclick = async () => { await api('/api/auth/logout-all', { body: {}, quiet: true }).catch(() => {}); state.user = null; location.hash = '#/login'; start(false); };
   const un = $('#unlink', main); if (un) un.onclick = async () => { await api('/api/auth/oidc/unlink', { body: {} }); await start(); };
 }
 
+// ---------------------------------------------------------------- admin --
+function adminTabs(active) {
+  const tabs = [['#/admin', 'tab_general'], ['#/admin/updates', 'tab_updates'], ['#/admin/crash', 'tab_crash']];
+  return `<h1>${esc(t('admin'))}</h1><nav class="tabs">${tabs.map(([h, k]) => `<a href="${h}" class="${h === active ? 'on' : ''}">${esc(t(k))}</a>`).join('')}</nav>`
+    + (state.user?.totp_enabled ? '' : `<p class="card warn">${esc(t('err.mfa_setup_required'))} <a href="#/account">${esc(t('account'))}</a></p>`);
+}
+
 async function adminPage() {
-  main.innerHTML = `<h1>${esc(t('admin'))}</h1><div class="card"><h2>${esc(t('plugins'))}</h2><div id="pls"></div><div id="inst"></div></div><div class="card"><h2>${esc(t('users'))}</h2><div id="users"></div></div><div class="card"><h2>${esc(t('audit'))}</h2><div id="audit"></div></div>`;
-  // Admin changes need MFA: say so up front instead of failing silently on each call.
-  if (!state.user?.totp_enabled) main.insertAdjacentHTML('afterbegin', `<p class="card warn">${esc(t('err.mfa_setup_required'))} <a href="#/account">${esc(t('account'))}</a></p>`);
+  main.innerHTML = adminTabs('#/admin') + `<div class="card"><h2>${esc(t('plugins'))}</h2><div id="pls"></div><div id="inst"></div></div><div class="card"><h2>${esc(t('users'))}</h2><div id="users"></div></div><div class="card"><h2>${esc(t('audit'))}</h2><div id="audit"></div></div>`;
   let data;
-  try { data = await api('/api/plugins'); } catch (e) { main.innerHTML = `<p class="err">${esc(errText(e))}</p>`; return; }
+  try { data = await api('/api/plugins'); } catch (e) { main.insertAdjacentHTML('beforeend', `<p class="err">${esc(errText(e))}</p>`); return; }
   const pls = $('#pls', main);
   for (const p of data.plugins) {
     const div = document.createElement('div');
@@ -237,15 +286,19 @@ async function adminPage() {
         if (f.type === 'json' || f.type === 'textarea') return `<label>${esc(L(f.label))}</label><textarea name="${esc(f.key)}">${esc(f.type === 'json' ? JSON.stringify(v, null, 2) : v)}</textarea>`;
         return `<label>${esc(L(f.label))}</label><input name="${esc(f.key)}" type="${f.type === 'number' ? 'number' : 'text'}" value="${esc(v)}">`;
       }).join('') + `<p><button>${esc(t('save'))}</button></p>`;
+      const read = (f) => { const el = form.elements[f.key]; return f.type === 'bool' ? el.checked : f.type === 'json' ? JSON.parse(el.value || 'null') : f.type === 'number' ? Number(el.value) : el.value; };
+      const initial = {};
+      for (const f of p.settings_schema) { try { initial[f.key] = JSON.stringify(read(f)); } catch { initial[f.key] = null; } }
       form.onsubmit = async (e) => {
         e.preventDefault();
+        // Only the fields that changed: a list kept up to date elsewhere (e.g. services) is not overwritten.
         const body = {};
         try {
-          for (const f of p.settings_schema) {
-            const el = form.elements[f.key];
-            body[f.key] = f.type === 'bool' ? el.checked : f.type === 'json' ? JSON.parse(el.value || 'null') : f.type === 'number' ? Number(el.value) : el.value;
-          }
-          await api(`/api/plugins/${p.id}/config`, { body }); toast(t('saved'));
+          for (const f of p.settings_schema) { const v = read(f); if (JSON.stringify(v) !== initial[f.key]) body[f.key] = v; }
+          if (!Object.keys(body).length) { toast(t('saved')); return; }
+          await api(`/api/plugins/${p.id}/config`, { body });
+          for (const k of Object.keys(body)) initial[k] = JSON.stringify(body[k]);
+          toast(t('saved'));
         } catch (err) { toast(err instanceof SyntaxError ? t('err.bad_json') : errText(err)); }
       };
     }
@@ -261,14 +314,18 @@ async function adminPage() {
   const ub = $('#users', main);
   const drawUsers = async () => {
     const users = await api('/api/users');
-    ub.innerHTML = `<table><tr><th>${esc(t('username'))}</th><th>${esc(t('role'))}</th><th>MFA</th><th>SSO</th><th></th></tr>${users.map((u) => `<tr><td>${esc(u.username)}</td><td>${esc(t('role_' + u.role))}</td><td>${u.totp_enabled ? '✓' : '–'}</td><td>${u.linked ? '✓' : '–'}</td><td><button class="danger" data-del="${u.id}">${esc(t('delete'))}</button></td></tr>`).join('')}</table>
+    ub.innerHTML = `<table><tr><th>${esc(t('username'))}</th><th>${esc(t('role'))}</th><th>MFA</th><th>SSO</th><th></th></tr>${users.map((u, i) => `<tr><td>${esc(u.username)}${u.self ? ` <span class="chip">${esc(t('you'))}</span>` : ''}</td><td>${u.self ? esc(t('role_' + u.role)) : `<select data-role="${i}"><option value="viewer" ${u.role === 'viewer' ? 'selected' : ''}>${esc(t('role_viewer'))}</option><option value="admin" ${u.role === 'admin' ? 'selected' : ''}>${esc(t('role_admin'))}</option></select>`}</td><td>${u.totp_enabled ? '✓' : '–'}</td><td>${u.linked ? '✓' : '–'}</td><td>${u.self ? '' : `<button data-mfa="${i}" ${u.totp_enabled ? '' : 'disabled'}>${esc(t('reset_mfa'))}</button> <button data-pw="${i}">${esc(t('reset_password'))}</button> <button class="danger" data-del="${i}">${esc(t('delete'))}</button>`}</td></tr>`).join('')}</table>
     <form class="row"><input name="u" placeholder="${esc(t('username'))}" required><input name="p" type="password" minlength="10" placeholder="${esc(t('password'))}" required autocomplete="new-password"><select name="r"><option value="viewer">${esc(t('role_viewer'))}</option><option value="admin">${esc(t('role_admin'))}</option></select><button>${esc(t('add'))}</button></form>`;
-    ub.querySelectorAll('[data-del]').forEach((b) => (b.onclick = async () => { try { await api(`/api/users/${b.dataset.del}`, { method: 'DELETE' }); drawUsers(); } catch (err) { toast(errText(err)); } }));
+    const act = async (fn) => { try { await fn(); drawUsers(); } catch (err) { toast(errText(err)); drawUsers(); } };
+    ub.querySelectorAll('[data-del]').forEach((b) => (b.onclick = () => act(async () => { const u = users[+b.dataset.del]; if (await confirmTyped(t('delete_user_confirm'), u.username)) await api(`/api/users/${u.id}`, { method: 'DELETE' }); })));
+    ub.querySelectorAll('[data-mfa]').forEach((b) => (b.onclick = () => act(async () => { const u = users[+b.dataset.mfa]; if (await confirmTyped(t('reset_mfa_confirm'), u.username)) { await api(`/api/users/${u.id}/reset-mfa`, { body: {} }); toast(t('saved')); } })));
+    ub.querySelectorAll('[data-pw]').forEach((b) => (b.onclick = () => act(async () => { const u = users[+b.dataset.pw]; const pw = prompt(t('reset_password_prompt', { name: u.username })); if (pw) { await api(`/api/users/${u.id}/password`, { body: { password: pw } }); toast(t('saved')); } })));
+    ub.querySelectorAll('[data-role]').forEach((sel) => (sel.onchange = () => act(async () => { const u = users[+sel.dataset.role]; await api(`/api/users/${u.id}/role`, { body: { role: sel.value } }); toast(t('saved')); })));
     $('form', ub).onsubmit = async (e) => { e.preventDefault(); try { await api('/api/users', { body: { username: e.target.u.value, password: e.target.p.value, role: e.target.r.value } }); drawUsers(); } catch (err) { toast(errText(err)); } };
   };
   drawUsers().catch((e) => (ub.textContent = errText(e)));
   const rows = await api('/api/audit?limit=100').catch(() => []);
-  $('#audit', main).innerHTML = `<table><tr><th>${esc(t('when'))}</th><th>${esc(t('who'))}</th><th>${esc(t('action'))}</th><th></th></tr>${rows.map((r) => `<tr><td>${esc(fmt.time(r.ts))}</td><td>${esc(r.username || '')}</td><td title="${esc(r.action)}">${esc(auditText(r.action))}</td><td class="mono">${esc(r.detail || '')}</td></tr>`).join('')}</table>`;
+  $('#audit', main).innerHTML = `<table><tr><th>${esc(t('when'))}</th><th>${esc(t('who'))}</th><th>${esc(t('action'))}</th><th></th></tr>${rows.map((r) => `<tr><td>${esc(fmt.time(r.ts))}</td><td>${esc(r.username || '')}</td><td title="${esc(r.action)}">${esc(auditText(r.action))}</td><td class="mono">${auditDetail(r)}</td></tr>`).join('')}</table>`;
 }
 
 function auditText(action) {
@@ -276,36 +333,150 @@ function auditText(action) {
   return t(k) !== k ? t(k) : action;
 }
 
+function auditDetail(r) {
+  let d = null;
+  try { d = r.detail ? JSON.parse(r.detail) : null; } catch { return esc(r.detail || ''); }
+  if (r.action === 'services_tidy' && Array.isArray(d?.changes)) {
+    // Newer versions store codes (translated here); older entries are plain English sentences.
+    return d.changes.map((c) => esc(typeof c === 'string' ? c : t('tidy.' + c.c, { name: c.n ?? '', x: c.x ?? '' }))).join('<br>');
+  }
+  return esc(r.detail || '');
+}
+
+// Release notes as written in CHANGELOG.md: headings, bullets, `code` and **bold**; everything escaped first.
+function renderNotes(md) {
+  const inline = (x) => esc(x).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  let html = ''; let list = false;
+  for (const raw of String(md || '').split('\n')) {
+    const line = raw.trimEnd();
+    const li = line.match(/^\s*[-*] (.*)$/);
+    if (li) { if (!list) { html += '<ul>'; list = true; } html += `<li>${inline(li[1])}</li>`; continue; }
+    if (list) { html += '</ul>'; list = false; }
+    const h = line.match(/^(#{1,4}) (.*)$/);
+    if (h) html += `<h4>${inline(h[2])}</h4>`;
+    else if (line.trim()) html += `<p>${inline(line)}</p>`;
+  }
+  return html + (list ? '</ul>' : '');
+}
+
+function sponsorCard(u) {
+  if (!u.sponsor_url && !u.bmc_url) return '';
+  return `<div class="card"><h2>${esc(t('sponsor_title'))}</h2><p class="muted">${esc(t('sponsor_text'))}</p><p class="row">${u.sponsor_url ? `<a class="btn" href="${esc(u.sponsor_url)}" target="_blank" rel="noopener">💖 ${esc(t('sponsor_github'))}</a>` : ''}${u.bmc_url ? `<a class="btn" href="${esc(u.bmc_url)}" target="_blank" rel="noopener">☕ ${esc(t('bmc'))}</a>` : ''}</p></div>`;
+}
+
+function clusterforgeCard(u) {
+  const v = u.latest || 'v1.2.3';
+  return `<div class="card ${u.managed_by === 'clusterforge' ? 'warn' : ''}"><h2>${esc(t('cf_title'))}</h2><p>${esc(t('cf_warning'))}</p><ol>${['cf_step1', 'cf_step2', 'cf_step3', 'cf_step4'].map((k) => `<li>${esc(t(k, { v }))}</li>`).join('')}</ol><p class="muted">${esc(t('cf_lock'))}</p></div>`;
+}
+
+async function updatesPage(route) {
+  main.innerHTML = adminTabs('#/admin/updates') + '<div id="upd"><p class="muted">…</p></div>';
+  const box = $('#upd', main);
+  const draw = async (refresh) => {
+    const u = await api(`/api/updates${refresh ? '?refresh=1' : ''}`);
+    if (route !== state.route) return u;
+    const st = u.status || {};
+    const running = u.pending || st.state === 'running';
+    let action = '';
+    if (u.blocked === 'managed_by_clusterforge') action = `<p><span class="dot warn"></span>${esc(t('cf_managed'))}</p>`;
+    else if (u.blocked === 'managed_by_docker') action = `<p><span class="dot warn"></span>${esc(t('docker_managed'))}</p><pre class="log">docker compose pull &amp;&amp; docker compose up -d</pre>`;
+    else if (u.blocked === 'no_update_repo') action = `<p class="muted">${esc(t('no_update_repo'))}</p>`;
+    else if (running) action = `<p><span class="dot warn"></span>${esc(t('update_running'))}</p>`;
+    else if (u.update_available) action = `<p><span class="dot warn"></span>${esc(t('update_available', { v: u.latest }))}</p><p><button class="primary" id="go">${esc(t('update_start', { v: u.latest }))}</button></p>`;
+    else if (u.latest) action = `<p><span class="dot ok"></span>${esc(t('up_to_date'))}</p>`;
+    const notes = u.newer.length
+      ? `<h2>${esc(t('changelog'))}</h2>${u.newer.map((r) => `<details ${r === u.newer[0] ? 'open' : ''}><summary><strong>${esc(r.name)}</strong> <span class="muted">${esc(fmt.time(r.published_at))}</span></summary><div class="notes">${renderNotes(r.notes)}</div>${r.url ? `<p><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(t('release_link'))}</a></p>` : ''}</details>`).join('')}`
+      : u.current_release ? `<details><summary>${esc(t('changelog_current'))}</summary><div class="notes">${renderNotes(u.current_release.notes)}</div></details>` : `<p class="muted">${esc(t('no_release_info'))}</p>`;
+    box.innerHTML = `<div class="card"><h2>${esc(t('updates_title'))}</h2><div class="stats"><div class="stat"><div class="v">${esc(u.version)}</div><div class="l">${esc(t('current_version'))}</div></div><div class="stat"><div class="v">${esc(u.latest || '–')}</div><div class="l">${esc(t('new_version'))}</div></div><div class="stat"><div class="v small">${esc(u.checked_at ? fmt.time(u.checked_at) : '–')}</div><div class="l">${esc(t('checked_at'))}</div></div></div>${action}<p><button id="chk">${esc(t('check_now'))}</button></p>${notes}</div>
+      <div class="card"><div class="row"><h2>${esc(t('update_log'))}</h2><span class="spacer"></span><span id="lst" class="muted"></span></div><pre class="log" id="log"></pre></div>
+      ${clusterforgeCard(u)}${sponsorCard(u)}`;
+    $('#chk', box).onclick = () => draw(true).catch((e) => toast(errText(e)));
+    const go = $('#go', box);
+    if (go) go.onclick = async () => {
+      if (!confirm(t('update_confirm', { v: u.latest }))) return;
+      try { await api('/api/updates/start', { body: { confirm: true } }); toast(t('update_running')); await draw(false); } catch (e) { toast(errText(e)); }
+    };
+    return u;
+  };
+  await draw(false);
+  // Live log: poll new bytes; during the restart the server is briefly gone, polling simply continues.
+  let offset = 0; let lastState = '';
+  const tail = async () => {
+    const logEl = $('#log', box); if (!logEl) return;
+    let r;
+    try { r = await api(`/api/updates/log?offset=${offset}`, { quiet: true }); } catch { $('#lst', box).textContent = t('restarting'); return; }
+    if (r.offset < offset) logEl.textContent = '';
+    if (r.text) { logEl.textContent += r.text; logEl.scrollTop = logEl.scrollHeight; }
+    offset = r.offset;
+    const stt = r.status?.state || (r.pending ? 'pending' : '');
+    $('#lst', box).textContent = stt === 'running' || stt === 'pending' ? t('update_running') : stt === 'done' ? t('update_done') : stt === 'failed' ? t('update_failed') : '';
+    if (!logEl.textContent) logEl.textContent = r.pending ? t('log_waiting') : t('log_empty');
+    if (lastState && lastState !== stt && (stt === 'done' || stt === 'failed')) {
+      await draw(false).catch(() => {});
+      offset = 0;
+      if (stt === 'done') {
+        box.insertAdjacentHTML('afterbegin', `<p class="card ok">${esc(t('update_done'))} <button id="rl">${esc(t('reload'))}</button></p>`);
+        $('#rl', box).onclick = () => location.reload();
+      }
+    }
+    lastState = stt;
+  };
+  if (state.user?.role === 'admin') { await tail(); every(2000, tail, route); }
+}
+
+async function crashPage(route) {
+  main.innerHTML = adminTabs('#/admin/crash') + '<div id="cr"><p class="muted">…</p></div>';
+  const box = $('#cr', main);
+  const draw = async () => {
+    const d = await api('/api/crash');
+    if (route !== state.route) return;
+    const env = d.environment;
+    const newIssue = d.issue_repo ? `https://github.com/${d.issue_repo}/issues/new?labels=bug&body=${encodeURIComponent(`**What happened**\n\n\n**Environment**\n\nLokale AI ${env.version} · Python ${env.python} · ${env.platform} (${env.machine})`)}` : '';
+    box.innerHTML = `<div class="card"><h2>${esc(t('crash_title'))}</h2><p class="muted">${esc(t('crash_text'))}</p>
+      <form class="row" id="cs"><label class="row"><input type="checkbox" name="e" ${d.settings.enabled ? 'checked' : ''}> ${esc(t('crash_enable'))}</label><label class="row"><input type="checkbox" name="c" ${d.settings.client_errors ? 'checked' : ''}> ${esc(t('crash_client'))}</label><button>${esc(t('save'))}</button></form>
+      <p class="row"><a class="btn" href="/api/crash/export?fmt=json" download>${esc(t('crash_export_json'))}</a><a class="btn" href="/api/crash/export?fmt=txt" download>${esc(t('crash_export_txt'))}</a><button class="danger" id="clr" ${d.crashes.length ? '' : 'disabled'}>${esc(t('crash_clear'))}</button><span class="spacer"></span>${newIssue ? `<a class="btn" href="${esc(newIssue)}" target="_blank" rel="noopener">🐞 ${esc(t('crash_report_new'))}</a>` : ''}</p>
+      <p class="muted small">${esc(t('environment'))}: Lokale AI ${esc(env.version)} · Python ${esc(env.python)} · ${esc(env.platform)} (${esc(env.machine)})</p></div>
+      <div class="card">${d.crashes.length ? `<p class="muted small">${esc(t('crash_report_hint'))}</p><table><tr><th>${esc(t('crash_last'))}</th><th>${esc(t('crash_source'))}</th><th>${esc(t('crash_details'))}</th><th class="num">${esc(t('crash_count'))}</th><th></th></tr>${d.crashes.map((c) => `<tr><td>${esc(fmt.time(c.last_ts))}<div class="muted small">v${esc(c.version)}</div></td><td class="mono">${esc(c.source)}</td><td><details><summary>${esc(c.message)}</summary><pre class="log">${esc(c.detail || '')}</pre></details></td><td class="num">${c.count}</td><td>${c.issue_url ? `<a class="btn" href="${esc(c.issue_url)}" target="_blank" rel="noopener">${esc(t('crash_report'))}</a>` : ''}</td></tr>`).join('')}</table>` : `<p class="muted">${esc(t('crash_none'))}</p>`}</div>`;
+    $('#cs', box).onsubmit = async (e) => { e.preventDefault(); try { await api('/api/crash/settings', { body: { enabled: e.target.e.checked, client_errors: e.target.c.checked } }); toast(t('saved')); } catch (err) { toast(errText(err)); } };
+    $('#clr', box).onclick = async () => { const word = t('crash_clear').split(' ').pop().toLowerCase(); if (!(await confirmTyped(t('crash_clear_confirm'), word))) return; try { await api('/api/crash', { method: 'DELETE' }); draw(); } catch (err) { toast(errText(err)); } };
+  };
+  await draw();
+}
+
 async function aboutPage() {
   const a = await api('/api/about');
-  const cf = a.managed_by === 'clusterforge';
-  main.innerHTML = `<h1>${esc(t('about'))}</h1><div class="card"><div class="stats"><div class="stat"><div class="v">${esc(a.version)}</div><div class="l">${esc(t('version'))}</div></div><div class="stat"><div class="v">${esc(a.latest || '–')}</div><div class="l">${esc(t('latest'))}</div></div><div class="stat"><div class="v">${esc(fmt.ms(a.uptime_s * 1000))}</div><div class="l">${esc(t('uptime'))}</div></div></div>
-  <div id="upd"></div></div>
-  <div class="card"><p>${esc(t('about_text'))}</p><p class="muted">${esc(t('license'))}</p>${a.bmc_url ? `<p><a class="btn" href="${esc(a.bmc_url)}" target="_blank" rel="noopener">☕ ${esc(t('bmc'))}</a></p>` : ''}</div>`;
-  const upd = $('#upd', main);
-  if (cf) upd.innerHTML = `<p><span class="dot warn"></span>${esc(t('cf_managed'))}</p><ol class="muted"><li>${esc(t('cf_step1'))}</li><li>${esc(t('cf_step2'))}</li><li>${esc(t('cf_step3'))}</li></ol>`;
-  else if (!a.update_repo) upd.innerHTML = `<p class="muted">${esc(t('no_update_repo'))}</p>`;
-  else if (a.update_pending) upd.innerHTML = `<p>${esc(t('update_pending'))}</p>`;
-  else if (a.update_available) {
-    upd.innerHTML = `<p><span class="dot warn"></span>${esc(t('update_available', { v: a.latest }))}</p>${state.user.role === 'admin' ? `<button class="primary">${esc(t('update_now'))}</button>` : ''}`;
-    const b = $('button', upd); if (b) b.onclick = async () => { try { await api('/api/about/update', { body: {} }); toast(t('update_pending')); aboutPage(); } catch (e) { toast(errText(e)); } };
-  } else upd.innerHTML = `<p><span class="dot ok"></span>${esc(t('up_to_date'))}</p>`;
+  const admin = state.user.role === 'admin';
+  let upd;
+  if (a.managed_by === 'clusterforge') upd = `<p><span class="dot warn"></span>${esc(t('cf_managed'))}</p>`;
+  else if (a.managed_by === 'docker') upd = `<p><span class="dot warn"></span>${esc(t('docker_managed'))}</p><pre class="log">docker compose pull &amp;&amp; docker compose up -d</pre>`;
+  else if (!a.update_repo) upd = `<p class="muted">${esc(t('no_update_repo'))}</p>`;
+  else if (a.update_pending) upd = `<p>${esc(t('update_pending'))}</p>`;
+  else if (a.update_available) upd = `<p><span class="dot warn"></span>${esc(t('update_available', { v: a.latest }))}</p>`;
+  else upd = `<p><span class="dot ok"></span>${esc(t('up_to_date'))}</p>`;
+  if (admin) upd += `<p><a class="btn" href="#/admin/updates">${esc(t('tab_updates'))} →</a></p>`;
+  main.innerHTML = `<h1>${esc(t('about'))}</h1><div class="card"><div class="stats"><div class="stat"><div class="v">${esc(a.version)}</div><div class="l">${esc(t('version'))}</div></div><div class="stat"><div class="v">${esc(a.latest || '–')}</div><div class="l">${esc(t('latest'))}</div></div><div class="stat"><div class="v">${esc(fmt.ms(a.uptime_s * 1000))}</div><div class="l">${esc(t('uptime'))}</div></div></div>${upd}</div>
+  <div class="card"><p>${esc(t('about_text'))}</p><p class="muted">${esc(t('license'))}</p></div>${sponsorCard(a)}`;
 }
 
 // -------------------------------------------------------------- router --
 async function route() {
   clearTimers();
+  const r = ++state.route;
   const h = location.hash.split('?')[0] || '#/';
   if (!state.user) { renderNav(); loginPage(); return; }
-  const active = h.startsWith('#/p/') || ['#/admin', '#/account', '#/about'].includes(h) ? h : '#/';
+  const pages = ['#/admin', '#/admin/updates', '#/admin/crash', '#/account', '#/about'];
+  const active = h.startsWith('#/p/') || pages.includes(h) ? (h.startsWith('#/admin') ? '#/admin' : h) : '#/';
   renderNav(active);
   try {
-    if (h.startsWith('#/p/')) await pluginPage(h.slice(4));
-    else if (h === '#/admin') await adminPage();
-    else if (h === '#/account') await accountPage();
-    else if (h === '#/about') await aboutPage();
-    else await overviewPage();
+    if (h.startsWith('#/p/')) await pluginPage(h.slice(4), r);
+    else if (h === '#/admin') await adminPage(r);
+    else if (h === '#/admin/updates') await updatesPage(r);
+    else if (h === '#/admin/crash') await crashPage(r);
+    else if (h === '#/account') await accountPage(r);
+    else if (h === '#/about') await aboutPage(r);
+    else await overviewPage(r);
   } catch (e) {
+    if (r !== state.route) return;
     if (e instanceof ApiError && e.detail === 'mfa_setup_required') { main.insertAdjacentHTML('afterbegin', `<p class="card">${esc(t('err.mfa_setup_required'))} <a href="#/account">${esc(t('account'))}</a></p>`); return; }
     main.insertAdjacentHTML('beforeend', `<p class="err">${esc(errText(e))}</p>`);
   }
@@ -314,6 +485,7 @@ async function route() {
 async function start(navigate = true) {
   state.authStatus = await api('/api/auth/status', { quiet: true });
   state.user = state.authStatus.user;
+  state.version = state.authStatus.version || '';
   if (state.user) {
     state.plugins = (await api('/api/plugins')).plugins;
     if (navigate && location.hash.startsWith('#/login')) location.hash = '#/';

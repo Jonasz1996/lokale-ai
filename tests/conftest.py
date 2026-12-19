@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import shutil
 import socket
+import stat
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -9,6 +12,7 @@ import pytest
 import uvicorn
 from fastapi.testclient import TestClient
 
+from lokaleai import helper
 from lokaleai.config import Settings
 from lokaleai.main import create_app
 from lokaleai.security import totp_now
@@ -40,6 +44,15 @@ def fake_ollama():
     server.should_exit = True
 
 
+@pytest.fixture(autouse=True)
+def _clear_rate_limits():
+    from lokaleai import auth
+
+    auth._FAILS.clear()
+    yield
+    auth._FAILS.clear()
+
+
 @pytest.fixture
 def settings(tmp_path, fake_ollama):
     s = Settings()
@@ -51,6 +64,7 @@ def settings(tmp_path, fake_ollama):
     s.admin_user = ""
     s.admin_password = ""
     s.update_repo = ""
+    s.issue_repo = "jbogaert-labs/lokale-ai"
     s.managed_by = ""
     s.oidc_issuer = ""
     s.allow_external_plugins = False
@@ -66,11 +80,49 @@ def client(settings):
         yield c
 
 
+def setup_admin(client, username="admin", password="correct horse battery"):
+    """First-run setup with the one-time setup token (generated because there is no bootstrap admin)."""
+    token = client.ctx.state.get("setup_token", "")
+    return client.post("/api/auth/setup", json={"username": username, "password": password, "token": token})
+
+
 @pytest.fixture
 def admin(client):
-    r = client.post("/api/auth/setup", json={"username": "admin", "password": "correct horse battery"})
+    r = setup_admin(client)
     assert r.status_code == 200
     secret = client.post("/api/auth/totp/begin").json()["secret"]
-    assert client.post("/api/auth/totp/confirm", json={"code": totp_now(secret)}).status_code == 200
+    # The previous time step (still accepted): later logins can then use the current code (no replay).
+    assert client.post("/api/auth/totp/confirm", json={"code": totp_now(secret, time.time() - 30)}).status_code == 200
     client.totp_secret = secret
     return client
+
+
+FAKE = """#!/bin/sh
+echo "$0 $*" >> "{log}"
+[ -n "$FAIL" ] && exit 1
+exit 0
+"""
+
+
+@pytest.fixture
+def helper_env(tmp_path, monkeypatch):
+    short = Path(tempfile.mkdtemp(prefix="lai", dir="/tmp"))  # unix socket paths must stay short
+    log = tmp_path / "calls.log"
+    for name in ("systemctl", "docker"):
+        f = tmp_path / name
+        f.write_text(FAKE.format(log=log))
+        f.chmod(f.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("LAI_HELPER_SOCKET", str(short / "h.sock"))
+    monkeypatch.setenv("LAI_SERVICES_DIR", str(tmp_path / "services"))
+    monkeypatch.setenv("LAI_HELPER_SYSTEMCTL", str(tmp_path / "systemctl"))
+    monkeypatch.setenv("LAI_HELPER_DOCKER", str(tmp_path / "docker"))
+    monkeypatch.setenv("LAI_HELPER_UNIT_ALLOW", str(tmp_path / "no-allowlist"))
+    cfg = helper.Config()
+    cfg.services.mkdir()
+    server = helper.make_server(cfg)
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    yield cfg, log
+    server.shutdown()
+    server.server_close()
+    shutil.rmtree(short, ignore_errors=True)
