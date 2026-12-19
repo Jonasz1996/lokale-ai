@@ -57,7 +57,7 @@ jobs:
           TAG: ${{ steps.ver.outputs.tag }}
         # Always tag v<version> (never the branch name): get.sh looks for v<version>.
         run: gh release create "$TAG" dist/lokale-ai-bundle-* --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
