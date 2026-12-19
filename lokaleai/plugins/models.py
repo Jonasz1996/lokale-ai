@@ -8,6 +8,7 @@ import re
 import shutil
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -31,11 +32,18 @@ def split_name(model: str) -> tuple[str, str] | None:
     return name, tag
 
 
+def ollama_is_local(c: Context) -> bool:
+    host = (urlparse(c.settings.ollama_url).hostname or "").lower()
+    return host in {"127.0.0.1", "localhost", "::1", ""}
+
+
 def disk_free(c: Context) -> int | None:
     """Free bytes on the filesystem holding the models. The models dir itself may not be readable
     for our user (Ollama's home is often 0700), so fall back to the nearest readable parent."""
     # Not configured (e.g. Ollama not installed yet): use Ollama's default location, which lands on
-    # the root filesystem where Ollama will put its models.
+    # the root filesystem where Ollama will put its models. A remote Ollama: this disk says nothing.
+    if not ollama_is_local(c) and not c.settings.ollama_models_dir:
+        return None
     d = c.settings.ollama_models_dir or "/usr/share/ollama/.ollama/models"
     for p in (Path(d), *Path(d).parents):
         try:
@@ -47,6 +55,10 @@ def disk_free(c: Context) -> int | None:
 
 class ModelIn(BaseModel):
     model: str = Field(min_length=1, max_length=200)
+
+
+class PullIn(ModelIn):
+    force: bool = False  # download even when the size check says it does not fit
 
 
 class DeleteIn(ModelIn):
@@ -94,6 +106,9 @@ class ModelsPlugin(Plugin):
             "ps_cleanup": "Cleaning up",
             "ps_success": "Done",
             "ps_error": "Failed",
+            "ps_cancelled": "Cancelled",
+            "cancel": "Cancel",
+            "download_anyway": "Download anyway",
         },
         "nl": {
             "library": "Gedownloade modellen",
@@ -126,6 +141,9 @@ class ModelsPlugin(Plugin):
             "ps_cleanup": "Opruimen",
             "ps_success": "Klaar",
             "ps_error": "Mislukt",
+            "ps_cancelled": "Geannuleerd",
+            "cancel": "Annuleren",
+            "download_anyway": "Toch downloaden",
         },
     }
 
@@ -166,39 +184,35 @@ class ModelsPlugin(Plugin):
         async def estimate(body: ModelIn, _: User = Depends(require_admin), c: Context = Depends(ctx)):
             if not MODEL_RE.match(body.model):
                 raise HTTPException(400, "bad_model_name")
-            size = None
-            parts = split_name(body.model)
-            if parts:
-                try:
-                    res = await c.http.get(
-                        f"{REGISTRY}/v2/{parts[0]}/manifests/{parts[1]}",
-                        headers={"Accept": "application/vnd.docker.distribution.manifest.v2+json"},
-                        timeout=15,
-                    )
-                    if res.status_code == 200:
-                        man = res.json()
-                        size = sum(layer.get("size", 0) for layer in man.get("layers", []))
-                        size += man.get("config", {}).get("size", 0)
-                    elif res.status_code == 404:
-                        raise HTTPException(404, "model_not_found")
-                except HTTPException:
-                    raise
-                except Exception:  # noqa: BLE001
-                    size = None
-            free = disk_free(c)
-            fits = None if size is None or free is None else size < free
-            return {"model": body.model, "size": size, "free": free, "fits": fits}
+            return await estimate_size(c, body.model)
 
         @r.post("/pull")
-        async def pull(body: ModelIn, user: User = Depends(require_admin), c: Context = Depends(ctx)):
+        async def pull(body: PullIn, user: User = Depends(require_admin), c: Context = Depends(ctx)):
             if not MODEL_RE.match(body.model):
                 raise HTTPException(400, "bad_model_name")
             pulls = c.state.setdefault("pulls", {})
-            if body.model in pulls and pulls[body.model]["status"] not in {"success", "error"}:
+            if body.model in pulls and pulls[body.model]["status"] not in {"success", "error", "cancelled"}:
                 raise HTTPException(409, "already_pulling")
+            if not body.force:
+                try:
+                    est = await estimate_size(c, body.model)
+                except HTTPException:
+                    est = {"fits": None}  # unknown to the registry here: let Ollama decide
+                if est["fits"] is False:
+                    raise HTTPException(409, "not_enough_space")
             pulls[body.model] = {"status": "starting", "completed": 0, "total": 0, "started": time.time(), "by": user.username}
             c.db.audit(user.username, "model_pull", {"model": body.model})
-            c.state.setdefault("tasks", set()).add(asyncio.create_task(_pull(c, body.model)))
+            task = asyncio.create_task(_pull(c, body.model))
+            c.state.setdefault("pull_tasks", {})[body.model] = task
+            return {"ok": True}
+
+        @r.post("/pulls/cancel")
+        async def cancel(body: ModelIn, user: User = Depends(require_admin), c: Context = Depends(ctx)):
+            task = c.state.get("pull_tasks", {}).get(body.model)
+            if task is None or task.done():
+                raise HTTPException(404, "not_found")
+            task.cancel()
+            c.db.audit(user.username, "model_pull_cancel", {"model": body.model})
             return {"ok": True}
 
         @r.get("/pulls")
@@ -209,8 +223,12 @@ class ModelsPlugin(Plugin):
         async def delete(body: DeleteIn, user: User = Depends(require_admin), c: Context = Depends(ctx)):
             if body.confirm.strip() != body.model:
                 raise HTTPException(400, "confirm_mismatch")
-            ps = await ollama_get(c, "/api/ps")
-            if any(m.get("name") == body.model for m in ps.get("models", [])):
+            try:
+                ps = await ollama_get(c, "/api/ps")
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(502, "ollama_error:" + type(exc).__name__) from exc
+            want = body.model if ":" in body.model.rsplit("/", 1)[-1] else body.model + ":latest"
+            if any(m.get("name") in (body.model, want) for m in ps.get("models", [])):
                 raise HTTPException(409, "model_loaded")
             res = await c.http.request(
                 "DELETE", c.settings.ollama_url.rstrip("/") + "/api/delete", json={"model": body.model}, timeout=60
@@ -221,6 +239,31 @@ class ModelsPlugin(Plugin):
             return {"ok": True}
 
         return r
+
+
+async def estimate_size(c: Context, model: str) -> dict:
+    size = None
+    parts = split_name(model)
+    if parts:
+        try:
+            res = await c.http.get(
+                f"{REGISTRY}/v2/{parts[0]}/manifests/{parts[1]}",
+                headers={"Accept": "application/vnd.docker.distribution.manifest.v2+json"},
+                timeout=15,
+            )
+            if res.status_code == 200:
+                man = res.json()
+                size = sum(layer.get("size", 0) for layer in man.get("layers", []))
+                size += man.get("config", {}).get("size", 0)
+            elif res.status_code == 404:
+                raise HTTPException(404, "model_not_found")
+        except HTTPException:
+            raise
+        except Exception:  # noqa: BLE001
+            size = None
+    free = disk_free(c)
+    fits = None if size is None or free is None else size < free
+    return {"model": model, "size": size, "free": free, "fits": fits}
 
 
 async def _pull(c: Context, model: str) -> None:
@@ -247,6 +290,8 @@ async def _pull(c: Context, model: str) -> None:
                     st["total"], st["completed"] = ev["total"], ev.get("completed", 0)
         if st["status"] != "error":
             st["status"] = "success"
+    except asyncio.CancelledError:
+        st.update(status="cancelled")
     except Exception as exc:  # noqa: BLE001
         st.update(status="error", error="ollama_error:" + type(exc).__name__)
     finally:

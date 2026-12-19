@@ -147,6 +147,8 @@ class GpuPlugin(Plugin):
             "slots": "Time-slot plan (minutes of each hour)",
             "chart_mem": "VRAM used (GB)",
             "chart_util": "GPU load (%)",
+            "chart_temp": "Temperature (°C)",
+            "chart_power": "Power (W)",
         },
         "nl": {
             "no_gpu": "Geen GPU-gegevens (nvidia-smi niet beschikbaar)",
@@ -161,6 +163,8 @@ class GpuPlugin(Plugin):
             "slots": "Tijdslotplan (minuten van elk uur)",
             "chart_mem": "VRAM in gebruik (GB)",
             "chart_util": "GPU-belasting (%)",
+            "chart_temp": "Temperatuur (°C)",
+            "chart_power": "Vermogen (W)",
         },
     }
 

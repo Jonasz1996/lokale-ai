@@ -12,7 +12,7 @@ hangt tijdens het draaien van CF af.
 
 | Vereiste | Waarom |
 |---|---|
-| Debian 12/13 of Ubuntu 22.04+ (LXC of VM), systemd | service-units |
+| Debian 12/13 of Ubuntu 24.04+ (LXC of VM), systemd | service-units |
 | `python3` >= 3.11 met `python3-venv`, `curl` | de installer bouwt een venv uit meegeleverde wheels |
 | Ollama op dezelfde host (`http://127.0.0.1:11434`) | waar de app over gaat |
 | `nvidia-smi` (optioneel) | GPU-plugin |
@@ -24,10 +24,10 @@ hangt tijdens het draaien van CF af.
 GitHub-release van `jbogaert-labs/lokale-ai` (publieke repo), tag `v<versie>`:
 
 * `lokale-ai-bundle-<versie>.tar.gz` + `lokale-ai-bundle-<versie>.tar.gz.sha256`
-  (broncode + wheels voor Python 3.11-3.13 op x86_64 en aarch64)
+  (broncode + wheels voor Python 3.11-3.14 op x86_64 en aarch64)
 * Container-image `ghcr.io/jbogaert-labs/lokale-ai:v<versie>` (zonder root-helper/catalogus in een container)
 
-De rol pint een versie (spec-parameter `version`, bv. `0.3.3`), nooit `latest`.
+De rol pint een versie (spec-parameter `version`, bv. `0.4.0`), nooit `latest`.
 
 ## Spec-parameters (voorstel)
 
@@ -51,7 +51,7 @@ interface, de API of het auditlog.
 ## Installeren en bijwerken (zelfde commando)
 
 ```bash
-V=0.3.3
+V=0.4.0
 cd /tmp && curl -fsSLO https://github.com/jbogaert-labs/lokale-ai/releases/download/v$V/lokale-ai-bundle-$V.tar.gz \
   && curl -fsSLO https://github.com/jbogaert-labs/lokale-ai/releases/download/v$V/lokale-ai-bundle-$V.tar.gz.sha256 \
   && sha256sum -c lokale-ai-bundle-$V.tar.gz.sha256 && tar xzf lokale-ai-bundle-$V.tar.gz
@@ -71,8 +71,10 @@ Wat `install.sh` doet, idempotent:
 4. Opent de poort in een actieve ufw voor privénetwerken (overslaan met `--no-firewall`).
 5. Wacht tot 30 s op `/healthz`; komt de app niet op, dan **zet hij automatisch terug** en stopt met een foutcode.
 
-`--managed-by clusterforge` zet `LAI_MANAGED_BY=clusterforge`: de zelfupdateknop in *Over & updates*
-wordt vervangen door "beheerd door ClusterForge".
+`--managed-by clusterforge` zet `LAI_MANAGED_BY=clusterforge`: de zelfupdateknop onder *Beheer > Updates*
+is vergrendeld en de pagina legt uit hoe je via ClusterForge bijwerkt (nieuwe versie vastzetten in de spec,
+update starten). Een update vanuit de webinterface laat de host een versie draaien die de spec niet kent,
+dus de rol geeft altijd `--managed-by clusterforge` mee.
 
 Alleen bij de eerste installatie: het eerste beheerderswachtwoord komt in `/root/lokale-ai-admin.txt`
 (0600). De rol mag het **niet** tonen of ophalen; de eigenaar leest het op de host, meldt aan en stelt
@@ -97,7 +99,8 @@ gezondheidspoort na installeren/bijwerken en voor monitoring. `systemctl is-acti
 | `/etc/lokale-ai.env` | instellingen + geheimen | bestand kopiëren (0640 houden) |
 | `/var/lib/lokale-ai-services/` | catalogusdiensten (compose + `.env` met sleutels, 0600) | bestanden kopiëren; Docker-volumes `lai-<id>_*` bevatten hun gegevens |
 
-Terugzetten: installeer dezelfde versie, stop `lokale-ai`, zet de drie paden terug, start.
+Terugzetten: installeer dezelfde versie, stop `lokale-ai`, wis `lokaleai.db-wal` en `lokaleai.db-shm`, zet de
+drie paden terug, start.
 
 ## Monitoring (Zabbix / ntfy)
 

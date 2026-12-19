@@ -147,11 +147,15 @@ class PluginRegistry:
 
     async def _loop(self, p: Plugin) -> None:
         while True:
-            if self.is_enabled(p.id):
+            try:
+                enabled = self.is_enabled(p.id)
+            except Exception:  # noqa: BLE001
+                enabled = False
+            if enabled:
                 try:
                     await p.collect(self.c)
                 except Exception as exc:  # noqa: BLE001
-                    log.warning("collector %s failed: %s", p.id, exc)
+                    log.warning("collector %s failed: %s", p.id, exc, exc_info=True)
             await asyncio.sleep(p.interval or 60)
 
     def start(self) -> None:
@@ -181,8 +185,11 @@ def install_zip(c: Context, data: bytes) -> str:
             raise HTTPException(400, "bad_path")
     if "manifest.json" not in names or "plugin.py" not in names:
         raise HTTPException(400, "manifest_or_plugin_missing")
-    manifest = json.loads(zf.read("manifest.json"))
-    pid = manifest.get("id", "")
+    try:
+        manifest = json.loads(zf.read("manifest.json"))
+    except ValueError as exc:
+        raise HTTPException(400, "bad_manifest") from exc
+    pid = manifest.get("id", "") if isinstance(manifest, dict) else ""
     if not PLUGIN_ID.match(pid):
         raise HTTPException(400, "bad_id")
     if c.plugins and pid in c.plugins.plugins and c.plugins.plugins[pid].builtin:

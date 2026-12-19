@@ -21,6 +21,14 @@ def _int(name: str, default: int) -> int:
         return default
 
 
+def _managed_by() -> str:
+    """clusterforge / docker / "" (self-managed). Containers are detected when not set explicitly."""
+    val = os.environ.get("LAI_MANAGED_BY", "").strip().lower()
+    if not val and Path("/.dockerenv").exists():
+        return "docker"
+    return val
+
+
 @dataclass
 class Settings:
     data_dir: Path = field(default_factory=lambda: Path(os.environ.get("LAI_DATA_DIR", "./data")))
@@ -31,15 +39,25 @@ class Settings:
     # Metering proxy: off by default. When on, clients that point at this port are counted.
     proxy_enabled: bool = field(default_factory=lambda: _bool("LAI_PROXY_ENABLED", False))
     proxy_port: int = field(default_factory=lambda: _int("LAI_PROXY_PORT", 11435))
+    # Where the metering proxy listens (default: same as LAI_HOST). 127.0.0.1 keeps it on this machine.
+    proxy_host: str = field(default_factory=lambda: os.environ.get("LAI_PROXY_HOST") or os.environ.get("LAI_HOST", "0.0.0.0"))
+    # Ollama management endpoints (pull, delete, create, push, copy) through the proxy: off unless allowed.
+    proxy_allow_manage: bool = field(default_factory=lambda: _bool("LAI_PROXY_ALLOW_MANAGE", False))
+    # Reverse proxies whose X-Forwarded-For is trusted (comma-separated IPs, or *).
+    forwarded_allow_ips: str = field(default_factory=lambda: os.environ.get("LAI_FORWARDED_ALLOW_IPS", "127.0.0.1"))
     # Commands; overridable for tests or other GPUs.
     nvidia_smi: str = field(default_factory=lambda: os.environ.get("LAI_NVIDIA_SMI", "nvidia-smi"))
     ollama_log_cmd: str = field(
         default_factory=lambda: os.environ.get("LAI_OLLAMA_LOG_CMD", "journalctl -u ollama -o cat --no-pager")
     )
     ollama_models_dir: str = field(default_factory=lambda: os.environ.get("LAI_OLLAMA_MODELS_DIR", ""))
-    collect_interval: int = field(default_factory=lambda: _int("LAI_COLLECT_INTERVAL", 15))
     retention_days: int = field(default_factory=lambda: _int("LAI_RETENTION_DAYS", 30))
-    secure_cookies: bool = field(default_factory=lambda: _bool("LAI_SECURE_COOKIES", False))
+    # Secure cookies: LAI_SECURE_COOKIES, else on when LAI_PUBLIC_URL is https://.
+    secure_cookies: bool = field(
+        default_factory=lambda: _bool(
+            "LAI_SECURE_COOKIES", os.environ.get("LAI_PUBLIC_URL", "").strip().lower().startswith("https://")
+        )
+    )
     hsts: bool = field(default_factory=lambda: _bool("LAI_HSTS", False))
     session_hours: int = field(default_factory=lambda: _int("LAI_SESSION_HOURS", 12))
     # Bootstrap admin (only used while there are no users yet).
@@ -52,13 +70,16 @@ class Settings:
     oidc_label: str = field(default_factory=lambda: os.environ.get("LAI_OIDC_LABEL", "SSO"))
     public_url: str = field(default_factory=lambda: os.environ.get("LAI_PUBLIC_URL", ""))
     # About & updates
-    update_repo: str = field(default_factory=lambda: os.environ.get("LAI_UPDATE_REPO") or "jbogaert-labs/lokale-ai")
-    managed_by: str = field(default_factory=lambda: os.environ.get("LAI_MANAGED_BY", "").strip().lower())
-    bmc_url: str = field(default_factory=lambda: os.environ.get("LAI_BMC_URL", ""))
+    # Empty = no update check and no self-update (unset = the official repository).
+    update_repo: str = field(default_factory=lambda: os.environ.get("LAI_UPDATE_REPO", "jbogaert-labs/lokale-ai").strip())
+    # Repository where "Report a bug" opens a new issue.
+    issue_repo: str = field(default_factory=lambda: os.environ.get("LAI_ISSUE_REPO", "jbogaert-labs/lokale-ai").strip())
+    managed_by: str = field(default_factory=lambda: _managed_by())
+    # Sponsor buttons (empty = hidden).
+    sponsor_url: str = field(default_factory=lambda: os.environ.get("LAI_SPONSOR_URL", "https://github.com/sponsors/Jonasz1996"))
+    bmc_url: str = field(default_factory=lambda: os.environ.get("LAI_BMC_URL", "https://buymeacoffee.com/jbogaertlabs"))
     allow_external_plugins: bool = field(default_factory=lambda: _bool("LAI_ALLOW_EXTERNAL_PLUGINS", False))
     helper_socket: str = field(default_factory=lambda: os.environ.get("LAI_HELPER_SOCKET", "/run/lokale-ai-helper/helper.sock"))
-    services_dir: str = field(default_factory=lambda: os.environ.get("LAI_SERVICES_DIR", "/var/lib/lokale-ai-services"))
-    demo: bool = field(default_factory=lambda: _bool("LAI_DEMO", False))
 
     @property
     def db_path(self) -> Path:
@@ -71,6 +92,18 @@ class Settings:
     @property
     def update_trigger(self) -> Path:
         return self.data_dir / "update.request"
+
+    @property
+    def update_log(self) -> Path:
+        return self.data_dir / "update.log"
+
+    @property
+    def update_status(self) -> Path:
+        return self.data_dir / "update.status"
+
+    @property
+    def setup_token_file(self) -> Path:
+        return self.data_dir / "setup-token"
 
     @property
     def oidc_enabled(self) -> bool:

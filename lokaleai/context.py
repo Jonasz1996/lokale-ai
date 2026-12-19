@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -11,6 +12,7 @@ from fastapi import HTTPException, Request
 
 from .config import Settings
 from .db import DB
+from .security import token_hash
 
 if TYPE_CHECKING:
     from .plugins import PluginRegistry
@@ -54,13 +56,25 @@ def ctx(request: Request) -> Context:
     return request.app.state.ctx
 
 
+def setting_lock(c: Context, key: str) -> asyncio.Lock:
+    """One lock per stored setting, so a background job and an admin edit never overwrite each other."""
+    locks = c.state.setdefault("setting_locks", {})
+    if key not in locks:
+        locks[key] = asyncio.Lock()
+    return locks[key]
+
+
+def client_ip(request: Request) -> str:
+    return request.client.host if request.client else "?"
+
+
 def _load_user(c: Context, token: str | None) -> User | None:
     if not token:
         return None
     row = c.db.one(
         "SELECT u.id,u.username,u.role,u.totp_enabled,u.oidc_sub,s.mfa_ok,s.expires FROM sessions s "
         "JOIN users u ON u.id=s.user_id WHERE s.token=?",
-        (token,),
+        (token_hash(token),),
     )
     if row is None or row["expires"] < time.time():
         return None

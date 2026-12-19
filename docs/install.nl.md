@@ -17,7 +17,7 @@
 
 ## Installeren (bare metal / LXC)
 
-Nodig: Debian 12/13 of Ubuntu 22.04+ met systemd en `python3` >= 3.11 (de installer zet
+Nodig: Debian 12/13 of Ubuntu 24.04+ met systemd en `python3` >= 3.11 (de installer zet
 `python3-venv` en `curl` zelf met apt als ze ontbreken). Ollama draait op dezelfde machine: installeer
 het zelf, voeg `--with-ollama` toe, of installeer het later onder Plugins. In één regel, met internet:
 
@@ -64,6 +64,54 @@ Zet `LAI_PROXY_ENABLED=1`. De proxy luistert op `LAI_PROXY_PORT` (standaard 1143
 door naar Ollama. Laat een client naar die poort wijzen in plaats van 11434 en zijn requests worden
 geteld met model en tokens. Benoem clients per IP onder Beheer > Plugins > Gebruik, of laat ze een
 `X-Client-Name`-header meesturen. Zet clients één voor één over.
+
+> **De proxy heeft geen login.** Hij luistert op `LAI_PROXY_HOST` (standaard: zoals `LAI_HOST`) en geeft de
+> Ollama-API door aan iedereen die de poort bereikt. Gebruik `LAI_PROXY_HOST=127.0.0.1` als alleen apps op
+> deze machine hem gebruiken, of houd de poort op een vertrouwd netwerk (ufw wordt er niet voor geopend).
+> Endpoints die iets op schijf veranderen (`/api/pull`, `/api/delete`, `/api/create`, `/api/copy`,
+> `/api/push`, `/api/blobs`) worden geweigerd tenzij `LAI_PROXY_ALLOW_MANAGE=1`. `X-Client-Name` dient
+> alleen om te tellen: iedereen kan elke naam sturen.
+
+## Updates
+
+Beheer > Updates toont de huidige en de nieuwste versie met de release-notes en werkt bij met één klik:
+de database wordt eerst geback-upt en de vorige versie komt automatisch terug als de nieuwe niet start.
+De updatelog loopt live mee. Beheerd door ClusterForge (`--managed-by clusterforge`): de knop is
+vergrendeld; werk bij via ClusterForge (zie [ClusterForge-rol](clusterforge.nl.md)). In Docker:
+`docker compose pull && docker compose up -d`.
+
+## Crashlog
+
+Beheer > Crashlog bewaart fouten van de server, achtergrondtaken en de browser 90 dagen (standaard aan,
+uit te zetten). Exporteer als JSON of tekst, of open vanuit een fout een vooraf ingevulde GitHub-issue.
+Wachtwoorden, tokens en sleutels worden gemaskeerd; kijk de tekst na voor je hem plaatst. Er wordt niets
+vanzelf verstuurd.
+
+## MFA of wachtwoord kwijt
+
+Een andere beheerder kan het resetten onder Beheer > Gebruikers. Ben je de enige beheerder, dan op de machine:
+
+```bash
+sudo -u lokaleai /opt/lokale-ai/current/venv/bin/lokale-ai admin reset-mfa GEBRUIKER
+sudo -u lokaleai /opt/lokale-ai/current/venv/bin/lokale-ai admin reset-password GEBRUIKER
+sudo -u lokaleai /opt/lokale-ai/current/venv/bin/lokale-ai admin list
+```
+
+In Docker: `docker exec -it lokale-ai lokale-ai admin reset-mfa GEBRUIKER`.
+
+## Eerste start zonder installer (Docker)
+
+Zonder `LAI_ADMIN_USER`/`LAI_ADMIN_PASSWORD` vraagt de eerste pagina een eenmalig installatietoken. Het
+staat in de log (`docker logs lokale-ai`) en in `setup-token` in de datamap, zodat niemand anders op het
+netwerk eerst het beheerdersaccount kan claimen.
+
+## Instellingen
+
+Alle variabelen staan in de tabel in de [Engelse versie](install.md#settings-etclokale-aienv); de
+belangrijkste nieuwe: `LAI_PROXY_HOST`, `LAI_PROXY_ALLOW_MANAGE`, `LAI_FORWARDED_ALLOW_IPS`,
+`LAI_ISSUE_REPO`, `LAI_SPONSOR_URL`/`LAI_BMC_URL`, `LAI_SESSION_HOURS`. `LAI_UPDATE_REPO=` (leeg) zet de
+updatecheck uit. De root-helper weigert systeemunits (netwerk, SSH, firewall, VPN, opslag, …); voor een
+strikte lijst zet je de toegelaten units één per regel in `/etc/lokale-ai/units.allow`.
 
 ## Plugins
 

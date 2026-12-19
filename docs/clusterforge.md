@@ -11,7 +11,7 @@ ClusterForge is down: CF only runs the steps below, nothing at runtime depends o
 
 | Requirement | Why |
 |---|---|
-| Debian 12/13 or Ubuntu 22.04+ (LXC or VM), systemd | service units |
+| Debian 12/13 or Ubuntu 24.04+ (LXC or VM), systemd | service units |
 | `python3` >= 3.11 with `python3-venv`, `curl` | installer builds a venv from bundled wheels |
 | Ollama on the same host (`http://127.0.0.1:11434`) | the app's subject |
 | `nvidia-smi` (optional) | GPU plugin |
@@ -23,10 +23,10 @@ ClusterForge is down: CF only runs the steps below, nothing at runtime depends o
 GitHub release of `jbogaert-labs/lokale-ai` (public repo), tag `v<version>`:
 
 * `lokale-ai-bundle-<version>.tar.gz` + `lokale-ai-bundle-<version>.tar.gz.sha256`
-  (source + wheels for Python 3.11-3.13 on x86_64 and aarch64)
+  (source + wheels for Python 3.11-3.14 on x86_64 and aarch64)
 * Container image `ghcr.io/jbogaert-labs/lokale-ai:v<version>` (no root helper/catalog inside a container)
 
-The role pins a version (spec parameter `version`, e.g. `0.3.3`), never `latest`.
+The role pins a version (spec parameter `version`, e.g. `0.4.0`), never `latest`.
 
 ## Spec parameters (suggested)
 
@@ -50,7 +50,7 @@ the UI, the API or the audit log.
 ## Install and update (same command)
 
 ```bash
-V=0.3.3
+V=0.4.0
 cd /tmp && curl -fsSLO https://github.com/jbogaert-labs/lokale-ai/releases/download/v$V/lokale-ai-bundle-$V.tar.gz \
   && curl -fsSLO https://github.com/jbogaert-labs/lokale-ai/releases/download/v$V/lokale-ai-bundle-$V.tar.gz.sha256 \
   && sha256sum -c lokale-ai-bundle-$V.tar.gz.sha256 && tar xzf lokale-ai-bundle-$V.tar.gz
@@ -70,8 +70,10 @@ What `install.sh` does, idempotently:
 4. Opens the port in an active ufw for private networks (skip with `--no-firewall`).
 5. Waits up to 30 s for `/healthz`; if it does not come up it **rolls back automatically** and exits non-zero.
 
-`--managed-by clusterforge` sets `LAI_MANAGED_BY=clusterforge`: the self-update button in
-*About & updates* is replaced by "managed by ClusterForge".
+`--managed-by clusterforge` sets `LAI_MANAGED_BY=clusterforge`: the self-update button under
+*Admin > Updates* is locked and the page explains how to update through ClusterForge instead (pin the
+new version in the spec, run the update). An update from the web interface would make the host run a
+version the spec does not know, so the role must always pass `--managed-by clusterforge`.
 
 First install only: the first admin password is written to `/root/lokale-ai-admin.txt` (0600).
 The role must **not** print or collect it; the owner reads it on the host, logs in, sets up MFA.
@@ -95,7 +97,8 @@ health gate after install/update and for monitoring. `systemctl is-active lokale
 | `/etc/lokale-ai.env` | settings + secrets | file copy (keep 0640) |
 | `/var/lib/lokale-ai-services/` | catalog services (compose + `.env` with keys, 0600) | file copy; Docker volumes `lai-<id>_*` hold their data |
 
-Restore: install the same version, stop `lokale-ai`, put back the three paths, start.
+Restore: install the same version, stop `lokale-ai`, delete `lokaleai.db-wal` and `lokaleai.db-shm`, put back
+the three paths, start.
 
 ## Monitoring (Zabbix / ntfy)
 

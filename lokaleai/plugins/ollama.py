@@ -31,7 +31,8 @@ def last_clients(c: Context, model: str, since_s: int = 7 * 86400) -> list[str]:
 
 class LoadIn(BaseModel):
     model: str = Field(min_length=1, max_length=200)
-    keep_alive: str = Field(default="30m", pattern=r"^-?\d+[smh]?$")
+    # "-1" = keep loaded until Ollama restarts; otherwise a duration with a unit (Ollama refuses "30").
+    keep_alive: str = Field(default="30m", pattern=r"^(-1|\d+[smh])$")
 
 
 class UnloadIn(BaseModel):
@@ -63,6 +64,7 @@ class OllamaPlugin(Plugin):
             "version": "Ollama version",
             "unreachable": "Ollama is not reachable",
             "history": "Loaded models over time (VRAM, GB)",
+            "forever": "until Ollama restarts",
         },
         "nl": {
             "loaded": "Geladen modellen",
@@ -77,6 +79,7 @@ class OllamaPlugin(Plugin):
             "version": "Ollama-versie",
             "unreachable": "Ollama is niet bereikbaar",
             "history": "Geladen modellen in de tijd (VRAM, GB)",
+            "forever": "tot Ollama herstart",
         },
     }
 
@@ -123,9 +126,14 @@ class OllamaPlugin(Plugin):
 
         @r.post("/load")
         async def load(body: LoadIn, user: User = Depends(require_admin), c: Context = Depends(ctx)):
+            from .models import MODEL_RE
+
+            if not MODEL_RE.match(body.model):
+                raise HTTPException(400, "bad_model_name")
             res = await c.http.post(
                 c.settings.ollama_url.rstrip("/") + "/api/generate",
-                json={"model": body.model, "keep_alive": body.keep_alive, "stream": False},
+                # Ollama wants -1 as a number ("-1" as text has no unit and is refused).
+                json={"model": body.model, "keep_alive": -1 if body.keep_alive == "-1" else body.keep_alive, "stream": False},
                 timeout=300,
             )
             c.db.audit(user.username, "model_load", {"model": body.model, "status": res.status_code})

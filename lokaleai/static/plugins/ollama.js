@@ -9,7 +9,8 @@ async function draw(el, c, compact) {
     html += `<table><tr><th>${c.esc(c.t('model'))}</th><th class="num">${c.esc(c.t('vram'))}</th>${compact ? '' : `<th>${c.esc(c.t('until'))}</th><th>${c.esc(c.t('used_by'))}</th><th></th>`}</tr>`;
     for (const m of s.models) {
       html += `<tr><td>${c.esc(m.name)}<div class="muted">${c.esc([m.details?.parameter_size, m.details?.quantization_level].filter(Boolean).join(' · '))}</div></td><td class="num">${c.fmt.bytes(m.size_vram)}${m.size > m.size_vram ? `<div class="muted">CPU ${c.fmt.bytes(m.size - m.size_vram)}</div>` : ''}</td>`;
-      if (!compact) html += `<td>${c.esc(c.fmt.time(m.expires_at))}</td><td>${m.used_by.map((u) => `<span class="chip">${c.esc(u)}</span>`).join('') || '–'}</td><td>${c.isAdmin ? `<button class="danger" data-unload="${c.esc(m.name)}">${c.esc(c.t('unload'))}</button>` : ''}</td>`;
+      const forever = m.expires_at && new Date(m.expires_at).getFullYear() > new Date().getFullYear() + 50;
+      if (!compact) html += `<td>${c.esc(forever ? c.t('forever') : c.fmt.time(m.expires_at))}</td><td>${m.used_by.map((u) => `<span class="chip">${c.esc(u)}</span>`).join('') || '–'}</td><td>${c.isAdmin ? `<button class="danger" data-unload="${c.esc(m.name)}">${c.esc(c.t('unload'))}</button>` : ''}</td>`;
       html += '</tr>';
     }
     html += '</table>';

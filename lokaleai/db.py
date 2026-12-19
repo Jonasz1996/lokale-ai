@@ -59,6 +59,29 @@ CREATE TABLE IF NOT EXISTS requests (
 CREATE INDEX IF NOT EXISTS requests_ts ON requests(ts);
 """
 
+# Schema changes after the first version, applied once in order (PRAGMA user_version).
+MIGRATIONS: list[str] = [
+    # 1: TOTP replay protection, hashed session tokens (old sessions are dropped), crash reports, indexes.
+    """
+    ALTER TABLE users ADD COLUMN totp_last INTEGER NOT NULL DEFAULT 0;
+    DELETE FROM sessions;
+    CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+    CREATE INDEX IF NOT EXISTS audit_ts ON audit(ts);
+    CREATE INDEX IF NOT EXISTS requests_client ON requests(client, ts);
+    CREATE TABLE IF NOT EXISTS crashes (
+        id INTEGER PRIMARY KEY,
+        first_ts REAL NOT NULL,
+        last_ts REAL NOT NULL,
+        count INTEGER NOT NULL DEFAULT 1,
+        fingerprint TEXT UNIQUE NOT NULL,
+        source TEXT NOT NULL,
+        message TEXT NOT NULL,
+        detail TEXT,
+        version TEXT
+    );
+    """,
+]
+
 
 class DB:
     def __init__(self, path: Path):
@@ -67,7 +90,23 @@ class DB:
         self._lock = threading.Lock()
         self.conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+        for i, sql in enumerate(MIGRATIONS[version:], start=version + 1):
+            self.conn.execute("BEGIN")
+            try:
+                for stmt in (x.strip() for x in sql.split(";")):
+                    if stmt:
+                        self.conn.execute(stmt)
+                self.conn.execute(f"PRAGMA user_version={i}")
+                self.conn.execute("COMMIT")
+            except Exception:
+                self.conn.execute("ROLLBACK")
+                raise
 
     def execute(self, sql: str, params: tuple | list = ()) -> sqlite3.Cursor:
         """Run a statement. Read results with one()/all(): cursors are not safe across threads."""
@@ -137,3 +176,4 @@ class DB:
         self.execute("DELETE FROM requests WHERE ts < ?", (cutoff,))
         self.execute("DELETE FROM sessions WHERE expires < ?", (time.time(),))
         self.execute("DELETE FROM audit WHERE ts < ?", (time.time() - 365 * 86400,))
+        self.execute("DELETE FROM crashes WHERE last_ts < ?", (time.time() - 90 * 86400,))

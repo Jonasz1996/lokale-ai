@@ -9,6 +9,7 @@
 #   sudo ./deploy/install.sh --admin-user jonas     # name of the first admin (new installs only; default admin)
 #   sudo ./deploy/install.sh --verwijder [--purge]  # remove (alias --uninstall); --purge also deletes data
 #   sudo ./deploy/install.sh --lang nl              # messages in Dutch (alias --taal; default follows LAI_LANG/LANG)
+# Lost MFA or password: sudo -u lokaleai /opt/lokale-ai/current/venv/bin/lokale-ai admin reset-mfa USER
 # Works offline: all Python wheels ship in wheels/. Does not touch Ollama or other services.
 set -euo pipefail
 
@@ -57,10 +58,11 @@ Lokale AI installer. Voer uit als root vanuit een uitgepakte release-bundel:
   sudo ./deploy/install.sh --admin-user jonas     # naam van de eerste beheerder (alleen nieuwe installaties; standaard admin)
   sudo ./deploy/install.sh --verwijder [--purge]  # verwijderen (alias --uninstall); --purge wist ook de data
   sudo ./deploy/install.sh --lang en              # meldingen in het Engels (alias --taal; standaard volgt LAI_LANG/LANG)
+MFA of wachtwoord kwijt: sudo -u lokaleai /opt/lokale-ai/current/venv/bin/lokale-ai admin reset-mfa GEBRUIKER
 Werkt offline: alle Python-wheels zitten in wheels/. Raakt Ollama en andere diensten niet aan.
 HELP
       else
-        sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
       fi
       exit 0 ;;
     *) echo "$(t "Unknown option" "Onbekende optie"): $1" >&2; exit 2 ;;
@@ -72,13 +74,25 @@ say() { printf '\033[1;34m[lokale-ai]\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31m[lokale-ai]\033[0m %s\n' "$*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || die "$(t "Run as root." "Voer uit als root.")"
 
+env_get() { grep -E "^$1=" "$ENVF" 2>/dev/null | tail -1 | cut -d= -f2-; }
+
 health() {
-  local port
-  port="$(grep -E '^LAI_PORT=' "$ENVF" | cut -d= -f2)"
+  local port host
+  port="$(env_get LAI_PORT)"
+  host="$(env_get LAI_HOST)"
+  # 0.0.0.0 / :: listen everywhere: test on this machine; a specific address is tested on that address.
+  case "$host" in ""|0.0.0.0|::|"[::]") host=127.0.0.1 ;; *:*) host="[$host]" ;; esac
   for _ in $(seq 1 30); do
-    if curl -fsS "http://127.0.0.1:${port:-8095}/healthz" >/dev/null 2>&1; then return 0; fi
+    if curl -fsS "http://${host}:${port:-8095}/healthz" >/dev/null 2>&1; then return 0; fi
     sleep 1
   done
+  return 1
+}
+
+port_busy() {
+  # Something other than Lokale AI already listens on the port.
+  systemctl is-active --quiet lokale-ai.service 2>/dev/null && return 1
+  if command -v ss >/dev/null; then ss -Hltn "sport = :$1" 2>/dev/null | grep -q .; return $?; fi
   return 1
 }
 
@@ -127,7 +141,7 @@ if [[ $ACTION == uninstall ]]; then
     done
   fi
   if [[ $PURGE == 1 ]]; then
-    rm -rf "$DATA" "$ENVF"
+    rm -rf "$DATA" "$ENVF" /root/lokale-ai-admin.txt
     userdel "$SVC_USER" 2>/dev/null || true
     say "$(t "Removed, including data and settings." "Verwijderd, inclusief data en instellingen.")"
   else
@@ -144,6 +158,8 @@ if [[ $ACTION == rollback ]]; then
   latest_backup="$(ls -1d "$DATA"/backups/* 2>/dev/null | tail -1 || true)"
   systemctl stop lokale-ai.service || true
   if [[ -n $latest_backup && -f $latest_backup/lokaleai.db ]]; then
+    # A WAL file left by the newer version must not be replayed onto the older database.
+    rm -f "$DATA/lokaleai.db-wal" "$DATA/lokaleai.db-shm"
     cp -a "$latest_backup/lokaleai.db" "$DATA/lokaleai.db"
     say "$(t "Database restored from" "Database teruggezet uit") $latest_backup"
   fi
@@ -256,6 +272,14 @@ if [[ $FIREWALL == 1 ]] && command -v ufw >/dev/null && ufw status 2>/dev/null |
   fi
 fi
 
+LPORT_CHECK="$(env_get LAI_PORT)"
+if port_busy "${LPORT_CHECK:-8095}"; then
+  [[ -n $ADMIN_PW ]] && sed -i '/^LAI_ADMIN_USER=/d;/^LAI_ADMIN_PASSWORD=/d' "$ENVF"
+  [[ $FIRST == 1 ]] && rm -f "$ENVF"
+  rm -rf "$REL"
+  die "$(t "Port ${LPORT_CHECK:-8095} is already in use by another program. Choose another one with --port." "Poort ${LPORT_CHECK:-8095} is al in gebruik door een ander programma. Kies een andere met --port.")"
+fi
+
 install -m 0644 "$HERE/deploy/systemd/"lokale-ai.service "$HERE/deploy/systemd/"lokale-ai-update.{path,service} \
   "$HERE/deploy/systemd/"lokale-ai-helper.service /etc/systemd/system/
 install -d -m 0750 /var/lib/lokale-ai-services
@@ -268,6 +292,8 @@ if ! start_service; then
     ln -sfn "$(readlink -f "$PREFIX/previous")" "$PREFIX/current"
     start_service || true
   fi
+  # Never leave the first admin password readable in the settings file.
+  [[ -n $ADMIN_PW ]] && sed -i '/^LAI_ADMIN_USER=/d;/^LAI_ADMIN_PASSWORD=/d' "$ENVF"
   die "$(t "Install failed. See: journalctl -u lokale-ai -n 50" "Installatie mislukt. Zie: journalctl -u lokale-ai -n 50")"
 fi
 
@@ -285,14 +311,19 @@ if [[ $WITH_OLLAMA == 1 ]]; then
     say "$(t "Ollama already runs on this machine; left as it is." "Ollama draait al op deze machine; ongemoeid gelaten.")"
   else
     say "$(t "Installing Ollama with the official installer" "Ollama installeren met de officiële installer")"
-    sh "$HERE/lokaleai/catalog/ollama/install.sh" >/dev/null || say "$(t "Ollama install failed; Lokale AI runs without it. Try again later under Plugins." "Ollama installeren mislukt; Lokale AI draait zonder. Probeer later opnieuw onder Plugins.")"
+    OLOG="$(mktemp)"
+    if ! sh "$HERE/lokaleai/catalog/ollama/install.sh" >"$OLOG" 2>&1; then
+      tail -n 5 "$OLOG" >&2
+      say "$(t "Ollama install failed; Lokale AI runs without it. Try again later under Plugins." "Ollama installeren mislukt; Lokale AI draait zonder. Probeer later opnieuw onder Plugins.")"
+    fi
+    rm -f "$OLOG"
   fi
 elif ! curl -fsS http://127.0.0.1:11434/api/version >/dev/null 2>&1; then
   say "$(t "Ollama does not answer on 127.0.0.1:11434. Install it under Plugins in the web interface, or run this with --with-ollama." "Ollama antwoordt niet op 127.0.0.1:11434. Installeer het onder Plugins in de webinterface, of voer dit uit met --with-ollama.")"
 fi
 
-# Keep the last 3 releases.
-ls -1d "$PREFIX"/releases/* | head -n -3 | while read -r old; do
+# Keep the last 3 releases (version order: 0.3.10 is newer than 0.3.9).
+ls -1d "$PREFIX"/releases/* | sort -V | head -n -3 | while read -r old; do
   [[ "$(readlink -f "$PREFIX/current")" == "$old" || "$(readlink -f "$PREFIX/previous" 2>/dev/null)" == "$old" ]] || rm -rf "$old"
 done
 say "$(t "Lokale AI $VERSION is running on port" "Lokale AI $VERSION draait op poort") $(grep -E '^LAI_PORT=' "$ENVF" | cut -d= -f2)."

@@ -11,7 +11,7 @@ de apps die ze gebruiken. Alles blijft lokaal: geen cloud-AI, geen telemetrie.
 
 ## Installeren in één regel
 
-Linux (Debian 12/13, Ubuntu 22.04+, Proxmox-LXC, … met systemd):
+Linux (Debian 12/13, Ubuntu 24.04+, Proxmox-LXC, … met systemd):
 
 ```bash
 curl -fsSL https://docs.jbogaert.be/lokale-ai/install.sh | sudo bash

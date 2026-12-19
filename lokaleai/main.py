@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import contextlib
+import getpass
 import logging
 import os
-import re
+import sys
 import time
 from pathlib import Path
 
@@ -17,23 +19,18 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__
-from .auth import bootstrap_admin, users_router
+from . import __version__, crash, updates
+from .auth import bootstrap_admin, ensure_setup_token, users_router
 from .auth import router as auth_router
 from .config import Settings
-from .context import Context, User, ctx, current_user, require_admin
+from .context import Context, User, ctx, current_user, require_admin, setting_lock
 from .db import DB
 from .plugins import PLUGIN_ID, PluginRegistry, install_zip
 from .plugins.usage import build_proxy
 
 log = logging.getLogger("lokaleai")
 STATIC = Path(__file__).parent / "static"
-SEMVER = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)")
-
-
-def _semver(v: str) -> tuple[int, int, int] | None:
-    m = SEMVER.match(v or "")
-    return tuple(int(x) for x in m.groups()) if m else None  # type: ignore[return-value]
+MAX_PLUGIN_ZIP = 25 * 1024 * 1024
 
 
 class EnableIn(BaseModel):
@@ -52,7 +49,7 @@ def create_app(settings: Settings | None = None, start_background: bool = True) 
             c.state["prune"] = asyncio.create_task(_prune_loop(c))
             if settings.proxy_enabled:
                 proxy_app = build_proxy(c, c.plugins.plugins["usage"])
-                cfg = uvicorn.Config(proxy_app, host=settings.host, port=settings.proxy_port, log_level="warning")
+                cfg = uvicorn.Config(proxy_app, host=settings.proxy_host, port=settings.proxy_port, log_level="warning")
                 proxy_server = uvicorn.Server(cfg)
                 c.state["proxy"] = asyncio.create_task(proxy_server.serve())
         yield
@@ -61,6 +58,9 @@ def create_app(settings: Settings | None = None, start_background: bool = True) 
         await c.plugins.stop()
         if "prune" in c.state:
             c.state["prune"].cancel()
+        if "proxy" in c.state:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(c.state["proxy"], 5)
         await c.http.aclose()
 
     app = FastAPI(title="Lokale AI", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -68,6 +68,8 @@ def create_app(settings: Settings | None = None, start_background: bool = True) 
     c.plugins = PluginRegistry(c)
     app.state.ctx = c
     bootstrap_admin(c)
+    ensure_setup_token(c)
+    crash.install(app, c)
 
     CSP = (
         "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; "
@@ -100,10 +102,15 @@ def create_app(settings: Settings | None = None, start_background: bool = True) 
             resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         if request.url.path.startswith("/api/"):
             resp.headers.setdefault("Cache-Control", "no-store")
+        else:
+            # Static files: always revalidate (cheap 304 via ETag), so a browser never keeps old JS after an update.
+            resp.headers.setdefault("Cache-Control", "no-cache")
         return resp
 
     app.include_router(auth_router)
     app.include_router(users_router)
+    app.include_router(updates.router)
+    app.include_router(crash.router)
     c.plugins.mount(app)
 
     # ------------------------------------------------------------ plugins --
@@ -145,21 +152,27 @@ def create_app(settings: Settings | None = None, start_background: bool = True) 
             if t == "json" and not isinstance(v, (list, dict)):
                 raise HTTPException(400, f"bad_value:{f['key']}")
             if t == "bool":
-                v = bool(v)
-            if t == "number" and not isinstance(v, (int, float)):
+                if isinstance(v, str) and v.strip().lower() in {"false", "0", "no", "off", ""}:
+                    v = False
+                elif not isinstance(v, bool):
+                    v = bool(v)
+            if t == "number" and (isinstance(v, bool) or not isinstance(v, (int, float))):
                 raise HTTPException(400, f"bad_value:{f['key']}")
             if t in {"text", "textarea"}:
                 v = str(v)[:10000]
             clean[f["key"]] = v
-        stored = c.db.get_setting(f"plugin.{pid}", {}) or {}
-        stored.update(clean)
-        c.db.set_setting(f"plugin.{pid}", stored)
+        async with setting_lock(c, f"plugin.{pid}"):
+            stored = c.db.get_setting(f"plugin.{pid}", {}) or {}
+            stored.update(clean)
+            c.db.set_setting(f"plugin.{pid}", stored)
         c.db.audit(user.username, "plugin_config", {"id": pid, "keys": sorted(clean)})
         return {"ok": True}
 
     @app.post("/api/plugins/install")
     async def install(file: UploadFile, user: User = Depends(require_admin), c: Context = Depends(ctx)):
-        data = await file.read(25 * 1024 * 1024)
+        data = await file.read(MAX_PLUGIN_ZIP + 1)
+        if len(data) > MAX_PLUGIN_ZIP:
+            raise HTTPException(400, "zip_too_large")
         import hashlib
 
         pid = install_zip(c, data)
@@ -182,51 +195,31 @@ def create_app(settings: Settings | None = None, start_background: bool = True) 
     # --------------------------------------------------- about & updates --
     @app.get("/api/about")
     async def about(_: User = Depends(current_user), c: Context = Depends(ctx)):
-        s = c.settings
-        info = {
+        info = await updates.overview(c)
+        return {
             "version": __version__,
             "uptime_s": round(time.time() - c.started),
-            "managed_by": s.managed_by or None,
-            "update_repo": s.update_repo or None,
-            "bmc_url": s.bmc_url or None,
-            "latest": None,
-            "update_available": False,
-            "update_pending": s.update_trigger.exists(),
+            "managed_by": info["managed_by"],
+            "update_repo": info["update_repo"],
+            "latest": info["latest"],
+            "update_available": info["update_available"],
+            "update_pending": info["pending"],
+            "sponsor_url": info["sponsor_url"],
+            "bmc_url": info["bmc_url"],
         }
-        if s.update_repo:
-            cached = c.state.get("latest")
-            if not cached or time.time() - cached[1] > 3600:
-                try:
-                    r = await c.http.get(f"https://api.github.com/repos/{s.update_repo}/releases/latest", timeout=10)
-                    tag = r.json().get("tag_name") if r.status_code == 200 else None
-                except Exception:  # noqa: BLE001
-                    tag = None
-                cached = (tag, time.time())
-                c.state["latest"] = cached
-            info["latest"] = cached[0]
-            a, b = _semver(cached[0] or ""), _semver(__version__)
-            info["update_available"] = bool(a and b and a > b)
-        return info
-
-    @app.post("/api/about/update")
-    def request_update(user: User = Depends(require_admin), c: Context = Depends(ctx)):
-        s = c.settings
-        if s.managed_by == "clusterforge":
-            raise HTTPException(409, "managed_by_clusterforge")
-        if not s.update_repo:
-            raise HTTPException(400, "no_update_repo")
-        s.update_trigger.write_text(f"{time.time()} {user.username}\n")
-        c.db.audit(user.username, "update_requested")
-        return {"ok": True}
 
     @app.get("/api/audit")
     def audit(limit: int = 200, _: User = Depends(require_admin), c: Context = Depends(ctx)):
-        rows = c.db.all("SELECT ts,username,action,detail FROM audit ORDER BY id DESC LIMIT ?", (min(limit, 1000),))
+        rows = c.db.all("SELECT ts,username,action,detail FROM audit ORDER BY id DESC LIMIT ?", (max(1, min(limit, 1000)),))
         return [dict(r) for r in rows]
 
     @app.get("/healthz")
-    def healthz():
-        return {"ok": True, "version": __version__}
+    def healthz(c: Context = Depends(ctx)):
+        try:
+            c.db.one("SELECT 1")
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"ok": False, "version": __version__, "db": False}, status_code=503)
+        return {"ok": True, "version": __version__, "db": True}
 
     app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
     return app
@@ -236,16 +229,77 @@ async def _prune_loop(c: Context) -> None:
     while True:
         try:
             c.db.prune(c.settings.retention_days)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("prune failed: %s", exc)
+        except Exception:  # noqa: BLE001
+            log.warning("prune failed", exc_info=True)
         await asyncio.sleep(3600)
 
 
+def admin_cli(argv: list[str]) -> int:
+    """Recovery without the web UI (e.g. a lost MFA phone): run as root or the service user on the box.
+
+    lokale-ai admin list | reset-mfa USER | reset-password USER | create-admin USER
+    """
+    from .security import hash_password
+
+    ap = argparse.ArgumentParser(prog="lokale-ai admin", description="Lokale AI account recovery")
+    ap.add_argument("action", choices=["list", "reset-mfa", "reset-password", "create-admin"])
+    ap.add_argument("user", nargs="?")
+    a = ap.parse_args(argv)
+    # On an installed box the settings live in /etc/lokale-ai.env (readable for the lokaleai group).
+    env_file = Path(os.environ.get("LAI_ENV_FILE", "/etc/lokale-ai.env"))
+    if "LAI_DATA_DIR" not in os.environ and env_file.is_file():
+        try:
+            for line in env_file.read_text().splitlines():
+                if line.startswith("LAI_DATA_DIR="):
+                    os.environ["LAI_DATA_DIR"] = line.split("=", 1)[1].strip()
+        except OSError:
+            pass
+    db = DB(Settings().db_path)
+    if a.action == "list":
+        for r in db.all("SELECT username,role,totp_enabled FROM users ORDER BY id"):
+            print(f"{r['username']}\t{r['role']}\tMFA {'on' if r['totp_enabled'] else 'off'}")
+        return 0
+    if not a.user:
+        ap.error("USER is required")
+    row = db.one("SELECT id FROM users WHERE username=?", (a.user,))
+    if a.action in {"reset-password", "create-admin"}:
+        if a.action == "create-admin" and row:
+            print("User exists; use reset-password.", file=sys.stderr)
+            return 1
+        pw = getpass.getpass("New password (min. 10): ")
+        if len(pw) < 10 or pw != getpass.getpass("Again: "):
+            print("Passwords too short or not the same.", file=sys.stderr)
+            return 1
+        if a.action == "create-admin":
+            db.execute(
+                "INSERT INTO users(username,pw_hash,role,created) VALUES(?,?,?,?)",
+                (a.user, hash_password(pw), "admin", time.time()),
+            )
+        else:
+            if not row:
+                print("Unknown user.", file=sys.stderr)
+                return 1
+            db.execute("UPDATE users SET pw_hash=? WHERE id=?", (hash_password(pw), row["id"]))
+            db.execute("DELETE FROM sessions WHERE user_id=?", (row["id"],))
+    else:  # reset-mfa
+        if not row:
+            print("Unknown user.", file=sys.stderr)
+            return 1
+        db.execute("UPDATE users SET totp_secret=NULL, totp_enabled=0, totp_last=0 WHERE id=?", (row["id"],))
+        db.execute("DELETE FROM sessions WHERE user_id=?", (row["id"],))
+    db.audit("cli", f"cli_{a.action.replace('-', '_')}", {"username": a.user})
+    print("Done.")
+    return 0
+
+
 def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] == "admin":
+        sys.exit(admin_cli(sys.argv[2:]))
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     s = Settings()
-    uvicorn.run(create_app(s), host=s.host, port=s.port, proxy_headers=True, forwarded_allow_ips="127.0.0.1")
+    allow = [x.strip() for x in s.forwarded_allow_ips.split(",") if x.strip()] or ["127.0.0.1"]
+    uvicorn.run(create_app(s), host=s.host, port=s.port, proxy_headers=True, forwarded_allow_ips=allow)
 
 
 if __name__ == "__main__":

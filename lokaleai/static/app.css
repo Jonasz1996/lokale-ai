@@ -22,7 +22,7 @@ h1 { font-size: 22px; margin: 0 0 16px; }
 h2 { font-size: 16px; margin: 0 0 10px; }
 .muted { color: var(--muted); }
 .grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
-.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; margin-bottom: 14px; min-width: 0; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; margin-bottom: 14px; min-width: 0; overflow-x: auto; }
 .stats { display: flex; gap: 22px; flex-wrap: wrap; }
 .stat .v { font-size: 22px; font-weight: 650; }
 .stat .l { color: var(--muted); font-size: 12px; }
@@ -66,3 +66,12 @@ code, .mono { font-family: ui-monospace, monospace; font-size: 12px; }
 @media (max-width: 760px) { .app { flex-direction: column; } .nav { width: auto; flex-direction: row; flex-wrap: wrap; } .nav .foot { margin: 0; } .main { padding: 14px; } }
 [hidden] { display: none !important; }
 .card.warn { border-color: var(--warn); }
+.card.ok { border-color: var(--ok); }
+.small { font-size: 12px; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: -6px 0 16px; flex-wrap: wrap; }
+.tabs a { padding: 7px 12px; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tabs a.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+pre.log { background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 10px; max-height: 360px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/1.4 ui-monospace, monospace; margin: 6px 0; }
+.notes { margin: 6px 0 10px 4px; } .notes h4 { margin: 10px 0 4px; font-size: 14px; } .notes p { margin: 4px 0; } .notes ul { margin: 4px 0; padding-left: 20px; }
+details > summary { cursor: pointer; margin: 4px 0; }
+.row .btn, .row a.btn { display: inline-block; }

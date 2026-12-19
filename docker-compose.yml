@@ -1,14 +1,20 @@
 # Example. Ollama is expected on the host; the journal log reader does not work inside a container,
 # so per-client counts come from the metering proxy here.
+# First start: the setup token for the first admin is printed in `docker logs lokale-ai` (or set
+# LAI_ADMIN_USER / LAI_ADMIN_PASSWORD below). Update: docker compose pull && docker compose up -d.
+# The metering proxy forwards the Ollama API without a login: keep LAI_PROXY_HOST on a trusted network.
 services:
   lokale-ai:
-    image: ghcr.io/jbogaert-labs/lokale-ai:v0.3.7  # or :latest
+    image: ghcr.io/jbogaert-labs/lokale-ai:v0.4.0  # or :latest
     restart: unless-stopped
     network_mode: host
     environment:
       LAI_OLLAMA_URL: http://127.0.0.1:11434
       LAI_PROXY_ENABLED: "1"
       LAI_OLLAMA_LOG_CMD: "true"
+      LAI_PROXY_HOST: "0.0.0.0"   # 127.0.0.1 = only apps on this machine
+      # LAI_ADMIN_USER: admin
+      # LAI_ADMIN_PASSWORD: change-me-please
     volumes:
       - lokale-ai-data:/data
     deploy:

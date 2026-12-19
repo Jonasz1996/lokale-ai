@@ -21,7 +21,7 @@ async function list(el, c) {
 // Ollama reports pull progress in English ("pulling manifest", "pulling 6a0746a1ec1a", ...): show it in the UI language.
 function pullStatus(status, c) {
   const s = String(status || '');
-  const known = [['starting', 'ps_starting'], ['success', 'ps_success'], ['error', 'ps_error'], ['pulling manifest', 'ps_manifest'],
+  const known = [['starting', 'ps_starting'], ['success', 'ps_success'], ['error', 'ps_error'], ['cancelled', 'ps_cancelled'], ['pulling manifest', 'ps_manifest'],
     ['pulling ', 'ps_downloading'], ['downloading', 'ps_downloading'], ['verifying', 'ps_verifying'], ['writing', 'ps_writing'], ['removing', 'ps_cleanup']];
   const hit = known.find(([p]) => s === p || s.startsWith(p));
   return hit ? c.t(hit[1]) : s;
@@ -34,10 +34,12 @@ async function pulls(el, c) {
   let busy = false;
   el.innerHTML = `<h2>${c.esc(c.t('progress'))}</h2>` + items.map(([m, s]) => {
     const pct = s.total ? Math.round((s.completed / s.total) * 100) : 0;
-    if (!['success', 'error'].includes(s.status)) busy = true;
-    return `<div class="row"><strong>${c.esc(m)}</strong><span class="muted">${c.esc(pullStatus(s.status, c))}${s.error ? ': ' + c.esc(c.errText({ detail: s.error })) : ''}</span><span class="spacer"></span><span>${s.total ? `${c.fmt.bytes(s.completed)} / ${c.fmt.bytes(s.total)}` : ''}</span></div><div class="bar"><div data-pct="${pct}"></div></div>`;
+    const running = !['success', 'error', 'cancelled'].includes(s.status);
+    if (running) busy = true;
+    return `<div class="row"><strong>${c.esc(m)}</strong><span class="muted">${c.esc(pullStatus(s.status, c))}${s.error ? ': ' + c.esc(c.errText({ detail: s.error })) : ''}</span><span class="spacer"></span><span>${s.total ? `${c.fmt.bytes(s.completed)} / ${c.fmt.bytes(s.total)}` : ''}</span>${running && c.isAdmin ? `<button data-cancel="${c.esc(m)}">${c.esc(c.t('cancel'))}</button>` : ''}</div><div class="bar"><div data-pct="${pct}"></div></div>`;
   }).join('');
   el.querySelectorAll('[data-pct]').forEach((b) => (b.style.width = b.dataset.pct + '%'));
+  el.querySelectorAll('[data-cancel]').forEach((b) => (b.onclick = async () => { try { await c.api('/pulls/cancel', { body: { model: b.dataset.cancel } }); } catch (e) { c.toast(c.errText(e)); } }));
   return busy;
 }
 
@@ -55,9 +57,9 @@ export default {
     await tick(); c.every(2000, () => tick().catch(() => {}));
     if (!c.isAdmin) return;
     const box = root.querySelector('#pull');
-    box.innerHTML = `<h2>${c.esc(c.t('pull'))}</h2><form class="row"><input name="m" placeholder="${c.esc(c.t('pull_hint'))}" required size="32"><button type="button" id="est">${c.esc(c.t('estimate'))}</button><button class="primary" disabled>${c.esc(c.t('pull_start'))}</button></form><p id="estout" class="muted"></p>`;
+    box.innerHTML = `<h2>${c.esc(c.t('pull'))}</h2><form class="row"><input name="m" placeholder="${c.esc(c.t('pull_hint'))}" required size="32"><button type="button" id="est">${c.esc(c.t('estimate'))}</button><button class="primary">${c.esc(c.t('pull_start'))}</button></form><p id="estout" class="muted"></p>`;
     const form = box.querySelector('form'); const go = form.querySelector('.primary'); const out = box.querySelector('#estout');
-    form.m.oninput = () => { go.disabled = true; out.textContent = ''; };
+    form.m.oninput = () => { go.disabled = false; out.textContent = ''; };
     box.querySelector('#est').onclick = async () => {
       try {
         const e = await c.api('/estimate', { body: { model: form.m.value.trim() } });
@@ -65,6 +67,13 @@ export default {
         go.disabled = e.fits === false;
       } catch (err) { out.textContent = c.errText(err); }
     };
-    form.onsubmit = async (e) => { e.preventDefault(); try { await c.api('/pull', { body: { model: form.m.value.trim() } }); go.disabled = true; tick(); } catch (err) { c.toast(c.errText(err)); } };
+    const startPull = async (force) => {
+      try { await c.api('/pull', { body: { model: form.m.value.trim(), force } }); go.disabled = true; tick(); }
+      catch (err) {
+        if (err.detail === 'not_enough_space' && !force) { out.innerHTML = `${c.esc(c.errText(err))} <button type="button" id="force">${c.esc(c.t('download_anyway'))}</button>`; box.querySelector('#force').onclick = () => startPull(true); }
+        else c.toast(c.errText(err));
+      }
+    };
+    form.onsubmit = (e) => { e.preventDefault(); startPull(false); };
   },
 };
